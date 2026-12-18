@@ -1,0 +1,33 @@
+{
+  "name": "chrt",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "CHRT - a browser chart editor for Clone Hero songs",
+  "scripts": {
+    "dev": "vite --port 5180 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --port 5181 --strictPort",
+    "test": "esbuild src/core/selftest.ts --bundle --platform=node --format=esm --outfile=.tmp/selftest.mjs --log-level=warning && node .tmp/selftest.mjs && esbuild src/io/selftestPackage.ts --bundle --platform=node --format=esm --outfile=.tmp/selftest-package.mjs --log-level=warning && node .tmp/selftest-package.mjs",
+    "desktop": "tauri dev",
+    "desktop:build": "tauri build",
+    "desktop:exe": "tauri build --no-bundle"
+  },
+  "dependencies": {
+    "@coderline/alphatab": "^1.9.0",
+    "@tauri-apps/api": "^2.12.4",
+    "jszip": "^3.10.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

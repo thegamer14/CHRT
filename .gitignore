@@ -1,0 +1,11 @@
+node_modules
+dist
+.tmp
+*.local
+.vite
+src-tauri/target
+src-tauri/gen
+.freebuff
+.cloud-attachments
+sites
+sites.deploy.json

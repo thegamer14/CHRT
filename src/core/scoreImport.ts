@@ -1,0 +1,227 @@
+import type { MidiFile, MidiNote, MidiTempo, MidiTextEvent, MidiTimeSig, MidiTrack } from "./midi";
+import type { InstrumentId } from "./types";
+
+const QUARTER = 960;
+
+export interface ScoreTrackInfo {
+  index: number;
+  name: string;
+  isPercussion: boolean;
+  notes: number;
+  instrument: InstrumentId | null;
+}
+
+export interface ScoreLyricLine {
+  startTick: number;
+  endTick: number;
+  words: { tick: number; text: string }[];
+}
+
+export interface ScoreImportResult {
+  midi: MidiFile;
+  title: string;
+  artist: string;
+  album: string;
+  tracks: ScoreTrackInfo[];
+  lyricLines: ScoreLyricLine[];
+  sections: { tick: number; text: string }[];
+  warnings: string[];
+}
+
+export function instrumentForName(name: string): InstrumentId | null {
+  const value = name.toLowerCase();
+  if (/drum|percussion|kit/.test(value)) return "drums";
+  if (/vocal|voice|choir|lyric/.test(value)) return "vocals";
+  if (/bass/.test(value)) return "bass";
+  if (/key|piano|synth|organ/.test(value)) return "keys";
+  if (/rhythm/.test(value)) return "rhythm";
+  if (/guitar|lead|gtr|git/.test(value)) return "guitar";
+  return null;
+}
+
+interface AlphaNote {
+  realValue: number;
+  string: number;
+  fret: number;
+}
+
+interface AlphaBeat {
+  absolutePlaybackStart: number;
+  playbackDuration: number;
+  lyrics: string[] | null;
+  notes: AlphaNote[];
+}
+
+interface AlphaMasterBar {
+  start: number;
+  timeSignatureNumerator: number;
+  timeSignatureDenominator: number;
+  tempoAutomations: { value: number; ratioPosition: number }[];
+  section: { text: string } | null;
+}
+
+interface AlphaScore {
+  title: string;
+  artist: string;
+  album: string;
+  tempo: number;
+  masterBars: AlphaMasterBar[];
+  tracks: {
+    name: string;
+    isPercussion: boolean;
+    staves: {
+      isStringed: boolean;
+      stringTuning?: { tunings: number[] };
+      bars: { voices: { beats: AlphaBeat[] }[] }[];
+    }[];
+  }[];
+}
+
+export async function readScoreFile(buffer: ArrayBuffer): Promise<ScoreImportResult> {
+  const alphaTab = await import("@coderline/alphatab");
+  const score = alphaTab.importer.ScoreLoader.loadScoreFromBytes(
+    new Uint8Array(buffer),
+    new alphaTab.Settings(),
+  ) as unknown as AlphaScore;
+
+  const warnings: string[] = [];
+
+  const tempos: MidiTempo[] = [];
+  const timeSigs: MidiTimeSig[] = [];
+
+  score.masterBars.forEach((bar, index) => {
+    const next = score.masterBars[index + 1];
+    const barLength = next ? Math.max(1, next.start - bar.start) : QUARTER * 4;
+    const numerator = bar.timeSignatureNumerator || 4;
+    const denominator = bar.timeSignatureDenominator || 4;
+    timeSigs.push({ tick: bar.start, numerator, denominator });
+
+    const automations = bar.tempoAutomations ?? [];
+    if (!automations.length && index === 0) {
+      tempos.push({ tick: 0, usPerQuarter: Math.round(60_000_000 / (score.tempo || 120)) });
+    }
+    for (const automation of automations) {
+      const bpm = automation.value > 0 ? automation.value : score.tempo || 120;
+      tempos.push({
+        tick: Math.round(bar.start + Math.max(0, Math.min(1, automation.ratioPosition)) * barLength),
+        usPerQuarter: Math.round(60_000_000 / bpm),
+      });
+    }
+  });
+
+  const tracks: MidiTrack[] = [];
+  const trackInfo: ScoreTrackInfo[] = [];
+  const lyricLines: ScoreLyricLine[] = [];
+  const sections: { tick: number; text: string }[] = [];
+
+  score.masterBars.forEach((bar) => {
+    const text = bar.section?.text?.trim();
+    if (text) sections.push({ tick: bar.start, text: `section ${text}` });
+  });
+
+  score.tracks.forEach((track, index) => {
+    const notes: MidiNote[] = [];
+    const texts: MidiTextEvent[] = [];
+    let currentLine: ScoreLyricLine | null = null;
+
+    for (const staff of track.staves) {
+      let barIndex = 0;
+      const tunings = staff.stringTuning?.tunings ?? [];
+      const openPitchFor = (string: number): number | null => {
+        if (!tunings.length || string < 1 || string > tunings.length) return null;
+        return tunings[tunings.length - string];
+      };
+      for (const bar of staff.bars) {
+        const barStart = score.masterBars[barIndex]?.start ?? 0;
+        const barEnd =
+          score.masterBars[barIndex + 1]?.start ??
+          barStart + (score.masterBars[barIndex]?.timeSignatureNumerator ?? 4) * QUARTER;
+
+        for (const voice of bar.voices) {
+          for (const beat of voice.beats ?? []) {
+            for (const note of beat.notes ?? []) {
+              if (!note || !Number.isFinite(note.realValue) || note.realValue <= 0) continue;
+              const openPitch = staff.isStringed ? openPitchFor(note.string) : null;
+              const tab =
+                openPitch != null && note.fret >= 0
+                  ? { string: note.string, fret: note.fret, openPitch }
+                  : undefined;
+              const startTick = Math.max(0, Math.round(beat.absolutePlaybackStart));
+              notes.push({
+                startTick,
+                endTick: Math.max(
+                  startTick + 1,
+                  startTick + Math.round(Math.max(1, beat.playbackDuration)),
+                ),
+                pitch: Math.round(note.realValue),
+                velocity: 100,
+                channel: 0,
+                tab,
+              });
+            }
+
+            const lyric = beat.lyrics?.[0]?.trim();
+            if (!lyric) continue;
+            const lyricTick = Math.max(0, Math.round(beat.absolutePlaybackStart));
+            texts.push({ tick: lyricTick, text: lyric, kind: "lyric" });
+            if (!currentLine) {
+              currentLine = { startTick: lyricTick, endTick: barEnd, words: [] };
+            }
+            currentLine.words.push({ tick: lyricTick, text: `${lyric} ` });
+            currentLine.endTick = Math.max(currentLine.endTick, lyricTick + QUARTER / 2);
+            if (lyricTick >= barEnd - 1) {
+              lyricLines.push(currentLine);
+              currentLine = null;
+            }
+          }
+        }
+        barIndex += 1;
+        if (currentLine) {
+          lyricLines.push(currentLine);
+          currentLine = null;
+        }
+      }
+    }
+
+    notes.sort((a, b) => a.startTick - b.startTick);
+    const name = track.name?.trim() || `Track ${index + 1}`;
+    const instrument = instrumentForName(name);
+    if (track.isPercussion) {
+      warnings.push(`"${name}" is a percussion track — drum notation from scores is not converted yet.`);
+    }
+    tracks.push({ index, name, notes, programs: new Set(), texts });
+    trackInfo.push({
+      index,
+      name,
+      isPercussion: track.isPercussion,
+      notes: notes.length,
+      instrument: track.isPercussion ? null : instrument,
+    });
+  });
+
+  if (!tracks.some((track) => track.notes.length)) {
+    throw new Error("That score has no notes to import.");
+  }
+
+  const midi: MidiFile = {
+    ppq: QUARTER,
+    tempos: tempos.length ? tempos : [{ tick: 0, usPerQuarter: 500000 }],
+    timeSigs: timeSigs.length ? timeSigs : [{ tick: 0, numerator: 4, denominator: 4 }],
+    tracks,
+  };
+
+  return {
+    midi,
+    title: score.title || "",
+    artist: score.artist || "",
+    album: score.album || "",
+    tracks: trackInfo,
+    lyricLines,
+    sections,
+    warnings,
+  };
+}
+
+export function isScoreFile(path: string): boolean {
+  return /\.(gp3|gp4|gp5|gpx|gp|gpdp|musicxml|mxl)$/i.test(path);
+}

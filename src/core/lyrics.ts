@@ -39,9 +39,13 @@ export interface LyricLine {
 }
 
 export function lyricLines(chart: Chart): LyricLine[] {
-  const events = chart.events
+  return lyricLinesFromEvents(chart.events);
+}
+
+export function lyricLinesFromEvents(source: ChartEvent[]): LyricLine[] {
+  const events = source
     .filter((event) => phraseMarker(event.text) || isLyricEvent(event.text))
-    .sort((a, b) => a.tick - b.tick);
+    .sort((a, b) => a.tick - b.tick || chartEventOrder(a) - chartEventOrder(b));
 
   const lines: LyricLine[] = [];
   let current: LyricLine | null = null;
@@ -75,6 +79,14 @@ export function lyricLines(chart: Chart): LyricLine[] {
 
   if (current) close(Math.max(current.startTick, ...current.words.map((word) => word.tick)));
   return lines;
+}
+
+export function countLyricWordsInEvents(events: ChartEvent[]): number {
+  return events.filter((event) => isLyricEvent(event.text)).length;
+}
+
+export function sortChartEventList(events: ChartEvent[]): ChartEvent[] {
+  return events.sort((a, b) => a.tick - b.tick || chartEventOrder(a) - chartEventOrder(b));
 }
 
 export function displayLyricLine(line: LyricLine): string {

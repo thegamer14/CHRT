@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Chart, InstrumentId } from "../../core/types";
-import { INSTRUMENTS, INSTRUMENT_ORDER } from "../../core/types";
-import { hasLyrics } from "../../core/lyrics";
+import { INSTRUMENTS, INSTRUMENT_ORDER, isHarmonyInstrument } from "../../core/types";
+import { hasLyrics, isLyricEvent } from "../../core/lyrics";
 import { writeMidi } from "../../core/midiWrite";
 import { isDesktop, revealSavedFile } from "../../desktop";
 import {
@@ -42,14 +42,27 @@ export function ExportDialog({
   const [name, setName] = useState(folderName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [includeMidi, setIncludeMidi] = useState(false);
+  const needsMidi = chart.tracks.some(
+    (track) =>
+      (track.instrument === "proKeys" ||
+        track.instrument === "vocals" ||
+        isHarmonyInstrument(track.instrument)) &&
+      (track.notes.length > 0 ||
+        (isHarmonyInstrument(track.instrument) && track.events.some((event) => isLyricEvent(event.text)))),
+  );
+  const [includeMidi, setIncludeMidi] = useState(needsMidi);
   const [includeAudio, setIncludeAudio] = useState(true);
   const [includeArt, setIncludeArt] = useState(true);
   const [savedPath, setSavedPath] = useState<string | null>(null);
 
   const available = useMemo(() => {
     const ids = INSTRUMENT_ORDER.filter((id) =>
-      chart.tracks.some((track) => track.instrument === id && track.notes.length > 0),
+      chart.tracks.some(
+        (track) =>
+          track.instrument === id &&
+          (track.notes.length > 0 ||
+            (isHarmonyInstrument(id) && track.events.some((event) => isLyricEvent(event.text)))),
+      ),
     );
     if (hasLyrics(chart) && !ids.includes("vocals")) ids.push("vocals");
     return ids;
@@ -99,6 +112,11 @@ export function ExportDialog({
   if (totalNotes === 0) warnings.push("No notes charted yet.");
   if (!exportChart.tracks.some((track) => track.instrument === "guitar" && track.notes.length > 0)) {
     warnings.push("No guitar notes in this export; Clone Hero will show this song without a guitar chart.");
+  }
+  if (needsMidi && !includeMidi) {
+    warnings.push(
+      "Pro Keys and vocal/harmony notes are only written to notes.mid. Turn on Also write notes.mid or they are left out of this export.",
+    );
   }
 
   const downloadZip = async () => {

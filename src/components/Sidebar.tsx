@@ -5,10 +5,16 @@ import {
   difficultiesFor,
   findTrack,
   instrumentsInGroup,
+  isHarmonyInstrument,
   supportsReduction,
 } from "../core/types";
 import type { Chart, Difficulty, InstrumentId, Track } from "../core/types";
-import { countLyricWords, lyricLines } from "../core/lyrics";
+import {
+  countLyricWords,
+  countLyricWordsInEvents,
+  lyricLines,
+  lyricLinesFromEvents,
+} from "../core/lyrics";
 import { Button } from "./ui";
 
 export interface SidebarProps {
@@ -51,8 +57,11 @@ export function Sidebar(props: SidebarProps) {
   const stats = trackStats(props.track);
   const skipCount = props.track.starPowerSkips?.length ?? 0;
   const def = INSTRUMENTS[props.instrument];
+  const harmony = isHarmonyInstrument(props.instrument);
   const lyrics = lyricLines(props.chart);
   const lyricWordCount = countLyricWords(props.chart);
+  const harmonyLines = harmony ? lyricLinesFromEvents(props.track.events) : [];
+  const harmonyWords = harmony ? countLyricWordsInEvents(props.track.events) : 0;
 
   const counts = Object.fromEntries(
     difficultiesFor(props.instrument).map((difficulty) => [
@@ -61,7 +70,7 @@ export function Sidebar(props: SidebarProps) {
     ]),
   ) as Partial<Record<Difficulty, number>>;
 
-  const expertNotes = findTrack(props.chart, "guitar", "Expert")?.notes.length ?? 0;
+  const expertNotes = findTrack(props.chart, props.instrument, "Expert")?.notes.length ?? 0;
 
   return (
     <aside className="sidebar">
@@ -76,13 +85,17 @@ export function Sidebar(props: SidebarProps) {
                 <p className="instrument-group-label">{group.label}</p>
                 {ids.map((id) => {
                   const instrument = INSTRUMENTS[id];
-                  const total = instrument.hasNotes
-                    ? difficultiesFor(id).reduce(
-                        (sum, difficulty) =>
-                          sum + (findTrack(props.chart, id, difficulty)?.notes.length ?? 0),
-                        0,
-                      )
-                    : lyricWordCount;
+                  const partTrack = findTrack(props.chart, id, "Expert");
+                  const total = id === "vocals"
+                    ? lyricWordCount || (partTrack?.notes.length ?? 0)
+                    : instrument.hasNotes
+                      ? difficultiesFor(id).reduce(
+                          (sum, difficulty) =>
+                            sum + (findTrack(props.chart, id, difficulty)?.notes.length ?? 0),
+                          0,
+                        )
+                      : (partTrack?.notes.length ?? 0) ||
+                        countLyricWordsInEvents(partTrack?.events ?? []);
                   return (
                     <button
                       key={id}
@@ -121,10 +134,11 @@ export function Sidebar(props: SidebarProps) {
         </section>
       ) : (
         <section className="panel">
-          <h3 className="panel-title">Vocals</h3>
+          <h3 className="panel-title">{props.instrument === "vocals" ? "Vocals" : "Harmony"}</h3>
           <p className="panel-note">
-            Lyrics are song-wide, so there are no difficulty tracks. Add lines in the Lyrics tab or
-            import a <code>.mid</code> / TTML file.
+            {props.instrument === "vocals"
+              ? "Lead lyrics are song-wide, so there are no difficulty tracks. Add lines in the Lyrics tab or import a .mid / TTML file. Vocal pitch notes are kept for the notes.mid export."
+              : "Harmony parts export to notes.mid as HARM1–HARM3 next to PART VOCALS. Lead lyrics live in the Lyrics tab; auto-chart a score or MIDI with backing vocals to create or refresh the harmonies."}
           </p>
         </section>
       )}
@@ -150,6 +164,21 @@ export function Sidebar(props: SidebarProps) {
               <dd>{stats.phrases}</dd>
             </div>
           </dl>
+        ) : harmony ? (
+          <dl className="stat-grid">
+            <div>
+              <dt>Notes</dt>
+              <dd>{props.track.notes.length}</dd>
+            </div>
+            <div>
+              <dt>Lines</dt>
+              <dd>{harmonyLines.length}</dd>
+            </div>
+            <div>
+              <dt>Words</dt>
+              <dd>{harmonyWords}</dd>
+            </div>
+          </dl>
         ) : (
           <dl className="stat-grid">
             <div>
@@ -162,7 +191,7 @@ export function Sidebar(props: SidebarProps) {
             </div>
           </dl>
         )}
-        {(props.track.notes.length > 0 || skipCount > 0) && (
+        {def.hasNotes && (props.track.notes.length > 0 || skipCount > 0) && (
           <div className="sidebar-actions">
             {props.track.notes.length > 0 && (
               <Button variant="subtle" onClick={props.onSuggestStarPower} className="full-width">
@@ -190,14 +219,14 @@ export function Sidebar(props: SidebarProps) {
         <section className="panel">
           <h3 className="panel-title">Difficulty tools</h3>
           <p className="panel-note">
-            Builds this difficulty from Guitar&nbsp;Expert using the documented reductions
-            (no 32nds, capped chords, fewer lanes).
+            Builds this difficulty from {INSTRUMENTS[props.instrument].name}&nbsp;Expert using the
+            documented reductions (thinning, capped chords, fewer lanes or a 17-key fold).
           </p>
           <Button
             className="full-width"
             onClick={props.onReduceFromExpert}
             disabled={expertNotes === 0}
-            title={expertNotes === 0 ? "Chart Guitar Expert first" : undefined}
+            title={expertNotes === 0 ? `Chart ${INSTRUMENTS[props.instrument].name} Expert first` : undefined}
           >
             Reduce Expert → {props.difficulty}
           </Button>
@@ -220,6 +249,16 @@ export function Sidebar(props: SidebarProps) {
           <p className="panel-note">
             Three white and three black lanes plus open notes. Keys 1–6 place them left to right;
             <code> O</code> toggles the open note.
+          </p>
+        </section>
+      )}
+
+      {props.instrument === "proKeys" && (
+        <section className="panel">
+          <h3 className="panel-title">Pro Keys</h3>
+          <p className="panel-note">
+            25 keys from C2 to C4. Click lanes to drop notes; keys 1–6 place the lowest keys.
+            Exports to notes.mid as PART REAL_KEYS_X/H/M/E with lane shifts on Expert and Hard.
           </p>
         </section>
       )}

@@ -1,5 +1,5 @@
-import { hasLyrics } from "./lyrics";
-import { DIFFICULTIES } from "./types";
+import { hasLyrics, isLyricEvent } from "./lyrics";
+import { DIFFICULTIES, isHarmonyInstrument } from "./types";
 import type { Chart, Difficulty, SongMeta } from "./types";
 
 export interface SongIni {
@@ -50,7 +50,7 @@ export function parseSongIni(text: string): SongIni {
   };
 
   const difficulty: Partial<Record<string, number>> = {};
-  for (const key of ["guitar", "bass", "rhythm", "drums", "keys", "vocals"]) {
+  for (const key of ["guitar", "bass", "rhythm", "drums", "keys", "keys_real", "vocals", "vocals_harm"]) {
     const value = get(`diff_${key}`);
     if (value != null) difficulty[key] = Number.parseInt(value, 10);
   }
@@ -104,10 +104,17 @@ export function writeSongIni(chart: Chart, songLengthSeconds: number): string {
   push("diff_rhythm", bestDifficulty("rhythm"));
   push("diff_drums", bestDifficulty("drums"));
   push("diff_keys", bestDifficulty("keys"));
+  push("diff_keys_real", bestDifficulty("proKeys"));
   push("diff_guitarghl", bestDifficulty("ghlGuitar"));
   push("diff_bassghl", bestDifficulty("ghlBass"));
   push("diff_rhythmghl", bestDifficulty("ghlRhythm"));
   push("diff_vocals", hasLyrics(chart) ? 0 : -1);
+  const harmonyCharted = chart.tracks.some(
+    (track) =>
+      isHarmonyInstrument(track.instrument) &&
+      (track.notes.length > 0 || track.events.some((event) => isLyricEvent(event.text))),
+  );
+  push("diff_vocals_harm", harmonyCharted ? 0 : -1);
 
   push("offset", Math.round(chart.meta.offset * 1000));
   push("song_length", Math.round(songLengthSeconds * 1000));

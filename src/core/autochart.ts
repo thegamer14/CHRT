@@ -1,8 +1,22 @@
 import { midiTempoToBpm, tickToSeconds, type MidiFile, type MidiNote, type MidiTrack } from "./midi";
+import {
+  isLyricEvent,
+  lyricBody,
+  phraseMarker,
+  sortChartEventList,
+} from "./lyrics";
 import { simplifyNotesFor } from "./simplify";
 import { snapTick, Timing } from "./timing";
 import type { BpmPoint, ChartEvent, Difficulty, InstrumentId, Note, TimeSigPoint } from "./types";
-import { uid } from "./types";
+import {
+  INSTRUMENTS,
+  PRO_KEYS_MAX_PITCH,
+  PRO_KEYS_MIN_PITCH,
+  VOCAL_MAX_PITCH,
+  VOCAL_MIN_PITCH,
+  isHarmonyInstrument,
+  uid,
+} from "./types";
 
 export interface MidiTrackInfo {
   index: number;
@@ -10,6 +24,7 @@ export interface MidiTrackInfo {
   noteCount: number;
   isDrumChannel: boolean;
   lyricCount: number;
+  vocalNoteCount: number;
 }
 
 export type LaneMapping = "pitch" | "tab";
@@ -54,6 +69,10 @@ export function listMidiTracks(file: MidiFile): MidiTrackInfo[] {
     noteCount: track.notes.length,
     isDrumChannel: track.notes.length > 0 && track.notes.every((n) => n.channel === 9),
     lyricCount: track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length,
+    vocalNoteCount: track.notes.filter(
+      (note) =>
+        note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+    ).length,
   }));
 }
 
@@ -95,8 +114,20 @@ export function autoChartTrackSet(
   const skipped: AutoChartTrackSetResult["skipped"] = [];
   let bpms: BpmPoint[] = [];
   let timeSigs: TimeSigPoint[] = [];
+  const handled = new Set<InstrumentId>();
+  const isVocalRequest = (instrument: InstrumentId): boolean =>
+    instrument === "vocals" || isHarmonyInstrument(instrument);
+  const vocalRequests = requests.filter((request) => isVocalRequest(request.instrument));
+  const regularRequests = requests.filter((request) => !isVocalRequest(request.instrument));
 
-  for (const request of requests) {
+  for (const request of regularRequests) {
+    if (handled.has(request.instrument)) {
+      skipped.push({
+        instrument: request.instrument,
+        reason: `${INSTRUMENTS[request.instrument].name} was already charted from another track`,
+      });
+      continue;
+    }
     try {
       const result = autoChartMidi(file, {
         resolution: options.resolution,
@@ -117,6 +148,7 @@ export function autoChartTrackSet(
         bpms = result.bpms;
         timeSigs = result.timeSigs;
       }
+      handled.add(request.instrument);
       tracks.push({
         instrument: request.instrument,
         notes: result.notes,
@@ -128,6 +160,68 @@ export function autoChartTrackSet(
         instrument: request.instrument,
         reason: cause instanceof Error ? cause.message : "could not be charted",
       });
+    }
+  }
+
+  if (vocalRequests.length) {
+    const collected: CollectedVocalPart[] = [];
+    let order = 0;
+    for (const request of vocalRequests) {
+      const track = file.tracks.find((candidate) => candidate.index === request.trackIndex);
+      if (!track) {
+        skipped.push({ instrument: "vocals", reason: `Track ${request.trackIndex + 1} was not found` });
+        continue;
+      }
+      const pieces = splitVocalTrackByChannel(track);
+      let added = 0;
+      for (const piece of pieces) {
+        const part = vocalPartFromTrack(piece, file.ppq, options.resolution);
+        if (!part.notes.length && !part.events.length) continue;
+        order += 1;
+        collected.push({
+          name: piece.name || `Track ${track.index + 1}`,
+          notes: part.notes,
+          events: part.events,
+          order,
+        });
+        added += 1;
+      }
+      if (!added) {
+        skipped.push({
+          instrument: "vocals",
+          reason: `"${track.name || `Track ${track.index + 1}`}" has no vocal notes or lyrics`,
+        });
+      }
+    }
+
+    if (collected.length) {
+      const maps = readTempoMaps(file, options.resolution, options.useMidiTempo ?? true);
+      if (!bpms.length) {
+        bpms = maps.bpms;
+        timeSigs = maps.timeSigs;
+      }
+      const ranked = [...collected].sort(
+        (a, b) => vocalLeadRank(a.name) - vocalLeadRank(b.name) || a.order - b.order,
+      );
+      const parts: CollectedVocalPart[] = [];
+      for (const part of ranked) {
+        if (parts.some((existing) => isDuplicateVocalPart(existing, part))) {
+          skipped.push({
+            instrument: "vocals",
+            reason: `"${part.name}" repeats another vocal part and was skipped`,
+          });
+          continue;
+        }
+        parts.push(part);
+      }
+      const usable = parts.slice(0, 3);
+      for (const extra of parts.slice(3)) {
+        skipped.push({
+          instrument: "vocals",
+          reason: `"${extra.name}" was left out — harmonies use at most three parts (HARM1–HARM3)`,
+        });
+      }
+      tracks.push(...assembleVocalEntries(usable));
     }
   }
 
@@ -175,73 +269,372 @@ const MELODIC_DRUM_LANES: DrumHit[] = [
   { type: 4, cymbal: true },
 ];
 
-interface VocalLine {
+export interface PhraseSpan {
   start: number;
   end: number;
-  words: { tick: number; text: string }[];
 }
 
-function vocalEventsFromTrack(track: MidiTrack, ppq: number, resolution: number): ChartEvent[] {
-  const scale = resolution / ppq;
-  const lyrics = track.texts
-    .filter((event) => event.kind === "lyric" && event.text.trim())
-    .map((event) => ({
-      tick: Math.max(0, Math.round(event.tick * scale)),
-      text: event.text.trim(),
-    }))
-    .sort((a, b) => a.tick - b.tick);
-  if (!lyrics.length) return [];
+export interface VocalWord {
+  tick: number;
+  text: string;
+}
 
-  const spans = track.notes
-    .filter((note) => note.pitch === 105)
-    .map((note) => ({
-      start: Math.max(0, Math.round(note.startTick * scale)),
-      end: Math.max(1, Math.round(Math.max(note.endTick, note.startTick + 1) * scale)),
-    }))
-    .sort((a, b) => a.start - b.start);
+export interface VocalPartData {
+  notes: Note[];
+  events: ChartEvent[];
+  lyricEvents: number;
+}
 
-  const spanLines: VocalLine[] = spans.map((span) => ({
-    start: span.start,
-    end: span.end,
-    words: [],
-  }));
-  const plainLines: VocalLine[] = [];
-  for (const word of lyrics) {
-    const spanIndex = spans.findIndex((span) => word.tick >= span.start && word.tick < span.end);
-    if (spanIndex >= 0) {
-      spanLines[spanIndex].words.push(word);
-      continue;
-    }
-    const last = plainLines[plainLines.length - 1];
-    if (last && word.tick - last.words[last.words.length - 1].tick < resolution * 4) {
-      last.words.push(word);
-      last.end = word.tick + Math.round(resolution / 2);
+interface CollectedVocalPart {
+  name: string;
+  notes: Note[];
+  events: ChartEvent[];
+  order: number;
+}
+
+function clampVocalPitch(pitch: number): number {
+  let value = Math.round(pitch);
+  while (value > VOCAL_MAX_PITCH) value -= 12;
+  while (value < VOCAL_MIN_PITCH) value += 12;
+  return Math.min(VOCAL_MAX_PITCH, Math.max(VOCAL_MIN_PITCH, value));
+}
+
+function foldProKeysPitch(pitch: number): number {
+  let value = Math.round(pitch);
+  while (value > PRO_KEYS_MAX_PITCH) value -= 12;
+  while (value < PRO_KEYS_MIN_PITCH) value += 12;
+  return Math.min(PRO_KEYS_MAX_PITCH, Math.max(PRO_KEYS_MIN_PITCH, value));
+}
+
+export function mergePhraseSpans(spans: PhraseSpan[]): PhraseSpan[] {
+  const sorted = spans
+    .filter((span) => Number.isFinite(span.start) && Number.isFinite(span.end))
+    .map((span) => {
+      const start = Math.max(0, Math.round(span.start));
+      return { start, end: Math.max(start + 1, Math.round(span.end)) };
+    })
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: PhraseSpan[] = [];
+  for (const span of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && span.start < last.end) {
+      last.end = Math.max(last.end, span.end);
     } else {
-      plainLines.push({
-        start: word.tick,
-        end: word.tick + Math.round(resolution / 2),
-        words: [word],
-      });
+      merged.push({ ...span });
     }
   }
+  return merged;
+}
 
-  const lines = [...spanLines, ...plainLines]
-    .filter((line) => line.words.length)
-    .sort((a, b) => a.start - b.start);
-  const events: ChartEvent[] = [];
-  for (const line of lines) {
-    const lastTick = Math.max(...line.words.map((word) => word.tick));
-    events.push({ id: uid("e"), tick: line.start, text: "phrase_start" });
-    for (const word of line.words) {
-      events.push({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` });
+export function phraseSpansFromEvents(events: ChartEvent[]): PhraseSpan[] {
+  const sorted = [...events].sort((a, b) => a.tick - b.tick);
+  const spans: PhraseSpan[] = [];
+  let open: PhraseSpan | null = null;
+  for (const event of sorted) {
+    const marker = phraseMarker(event.text);
+    if (marker === "start") {
+      if (open) spans.push(open);
+      open = { start: Math.max(0, event.tick), end: Math.max(0, event.tick) };
+    } else if (marker === "end" && open) {
+      open.end = Math.max(open.start, event.tick);
+      spans.push(open);
+      open = null;
     }
-    events.push({
-      id: uid("e"),
-      tick: Math.max(line.end, lastTick + 1),
-      text: "phrase_end",
+  }
+  if (open) {
+    const words = sorted.filter((event) => isLyricEvent(event.text) && event.tick >= open!.start);
+    open.end = Math.max(open.start, words[words.length - 1]?.tick ?? open.start);
+    spans.push(open);
+  }
+  return mergePhraseSpans(spans);
+}
+
+function coveredBySpan(spans: PhraseSpan[], tick: number): boolean {
+  return spans.some((span) => tick >= span.start && tick <= span.end);
+}
+
+export function lyricWordsFromEvents(events: ChartEvent[]): VocalWord[] {
+  return events
+    .filter((event) => isLyricEvent(event.text))
+    .map((event) => ({ tick: Math.max(0, event.tick), text: lyricBody(event.text).trim() }))
+    .filter((word) => word.text.length > 0)
+    .sort((a, b) => a.tick - b.tick);
+}
+
+function eventsFromSpansAndWords(spans: PhraseSpan[], words: VocalWord[]): ChartEvent[] {
+  const merged = mergePhraseSpans(spans);
+  const events: ChartEvent[] = [];
+  for (const span of merged) {
+    events.push({ id: uid("e"), tick: span.start, text: "phrase_start" });
+    events.push({ id: uid("e"), tick: span.end, text: "phrase_end" });
+  }
+  for (const word of words) {
+    let owner: PhraseSpan | null = null;
+    for (const span of merged) {
+      if (word.tick >= span.start && word.tick <= span.end && (!owner || span.start >= owner.start)) {
+        owner = span;
+      }
+    }
+    if (!owner) continue;
+    events.push({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` });
+  }
+  return sortChartEventList(events);
+}
+
+function lyricOnlyEvents(words: VocalWord[]): ChartEvent[] {
+  return sortChartEventList(
+    words.map((word) => ({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` })),
+  );
+}
+
+function phraseSpansFromMidiNotes(track: MidiTrack, scale: number): PhraseSpan[] {
+  return mergePhraseSpans(
+    track.notes
+      .filter((note) => note.pitch === 105)
+      .map((note) => ({
+        start: Math.max(0, Math.round(note.startTick * scale)),
+        end: Math.max(1, Math.round(Math.max(note.endTick, note.startTick + 1) * scale)),
+      })),
+  );
+}
+
+export function vocalPartFromTrack(track: MidiTrack, ppq: number, resolution: number): VocalPartData {
+  const scale = resolution / ppq;
+  const mapped = track.notes
+    .filter(
+      (note) =>
+        note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+    )
+    .map((note) => {
+      const tick = Math.max(0, Math.round(note.startTick * scale));
+      const end = Math.max(tick, Math.round(Math.max(note.endTick, note.startTick) * scale));
+      return { tick, end, type: clampVocalPitch(note.pitch) - VOCAL_MIN_PITCH };
+    })
+    .sort((a, b) => a.tick - b.tick || a.type - b.type || b.end - a.end);
+  const notes: Note[] = [];
+  const seen = new Set<string>();
+  for (const entry of mapped) {
+    const key = `${entry.tick}:${entry.type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    notes.push({
+      id: uid(),
+      tick: entry.tick,
+      type: entry.type,
+      length: Math.max(0, entry.end - entry.tick),
     });
   }
-  return events;
+  const nextByType = new Map<number, number>();
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const note = notes[i];
+    const next = nextByType.get(note.type);
+    if (next != null && note.length > 0) note.length = Math.max(0, Math.min(note.length, next - note.tick));
+    nextByType.set(note.type, note.tick);
+  }
+
+  const wordByTick = new Map<number, VocalWord>();
+  for (const event of track.texts) {
+    if (event.kind !== "lyric") continue;
+    const text = event.text.trim();
+    if (!text) continue;
+    const tick = Math.max(0, Math.round(event.tick * scale));
+    if (!wordByTick.has(tick)) wordByTick.set(tick, { tick, text });
+  }
+  const words = [...wordByTick.values()].sort((a, b) => a.tick - b.tick);
+
+  const spans: PhraseSpan[] = phraseSpansFromMidiNotes(track, scale);
+  let current = mergePhraseSpans(spans);
+
+  let wordGroup: VocalWord[] = [];
+  const flushWords = () => {
+    if (!wordGroup.length) return;
+    spans.push({
+      start: wordGroup[0].tick,
+      end: wordGroup[wordGroup.length - 1].tick + Math.round(resolution / 2),
+    });
+    wordGroup = [];
+  };
+  for (const word of words) {
+    if (coveredBySpan(current, word.tick)) {
+      flushWords();
+      continue;
+    }
+    if (wordGroup.length && word.tick - wordGroup[wordGroup.length - 1].tick > resolution * 2) {
+      flushWords();
+    }
+    wordGroup.push(word);
+  }
+  flushWords();
+  current = mergePhraseSpans(spans);
+
+  let noteGroup: Note[] = [];
+  let noteGroupEnd = 0;
+  const flushNotes = () => {
+    if (!noteGroup.length) return;
+    spans.push({
+      start: noteGroup[0].tick,
+      end: Math.max(noteGroupEnd, noteGroup[noteGroup.length - 1].tick + 1),
+    });
+    noteGroup = [];
+    noteGroupEnd = 0;
+  };
+  for (const note of notes) {
+    if (coveredBySpan(current, note.tick)) {
+      flushNotes();
+      continue;
+    }
+    const end = note.tick + Math.max(1, note.length);
+    if (noteGroup.length && note.tick - noteGroupEnd > resolution) flushNotes();
+    if (!noteGroup.length) noteGroupEnd = end;
+    else noteGroupEnd = Math.max(noteGroupEnd, end);
+    noteGroup.push(note);
+  }
+  flushNotes();
+  current = mergePhraseSpans(spans);
+
+  const events = eventsFromSpansAndWords(current, words);
+  return {
+    notes,
+    events,
+    lyricEvents: events.filter((event) => isLyricEvent(event.text)).length,
+  };
+}
+
+function splitVocalTrackByChannel(track: MidiTrack): MidiTrack[] {
+  const vocalNotes = track.notes.filter(
+    (note) =>
+      note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+  );
+  const channels = [...new Set(vocalNotes.map((note) => note.channel))].sort((a, b) => a - b);
+  if (channels.length <= 1) return [track];
+  const lyricEvents = track.texts.filter((event) => event.kind === "lyric" && event.text.trim());
+  return channels.map((channel, index) => {
+    const notes = track.notes.filter(
+      (note) => note.channel === channel || note.pitch === 105 || note.pitch === 106,
+    );
+    const texts = lyricEvents.filter((event) => {
+      let nearest = channels[0];
+      let best = Infinity;
+      for (const note of vocalNotes) {
+        const distance = Math.abs(note.startTick - event.tick);
+        if (distance < best || (distance === best && note.channel < nearest)) {
+          best = distance;
+          nearest = note.channel;
+        }
+      }
+      return nearest === channel;
+    });
+    return {
+      ...track,
+      index: track.index * 10 + index,
+      name: index === 0 ? track.name : `${track.name || `Track ${track.index + 1}`} ${index + 1}`,
+      notes,
+      texts,
+    };
+  });
+}
+
+function vocalLeadRank(name: string): number {
+  const value = name.toLowerCase();
+  if (/\b(lead|main|melody|solo|primary)\b/.test(value)) return 0;
+  if (
+    /\b(back|backing|harmony|harm|choir|bgv|ooh|aah|group|chorus)\b/.test(value) ||
+    /^\s*harm ?\d/.test(value) ||
+    /\bvocals? ?[2-9]\b/.test(value)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function overlapRatio(a: Set<string>, b: Set<string>): number {
+  if (!a.size && !b.size) return 1;
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const value of a) if (b.has(value)) shared += 1;
+  return shared / Math.max(a.size, b.size);
+}
+
+function isDuplicateVocalPart(a: CollectedVocalPart, b: CollectedVocalPart): boolean {
+  const aHasNotes = a.notes.length > 0;
+  const bHasNotes = b.notes.length > 0;
+  if (aHasNotes && bHasNotes) {
+    const noteRatio = overlapRatio(
+      new Set(a.notes.map((note) => `${note.tick}:${note.type}`)),
+      new Set(b.notes.map((note) => `${note.tick}:${note.type}`)),
+    );
+    if (noteRatio < 0.8) return false;
+    const aWords = lyricWordsFromEvents(a.events);
+    const bWords = lyricWordsFromEvents(b.events);
+    if (aWords.length && bWords.length) {
+      const lyricRatio = overlapRatio(
+        new Set(aWords.map((word) => `${word.tick}:${word.text}`)),
+        new Set(bWords.map((word) => `${word.tick}:${word.text}`)),
+      );
+      if (lyricRatio < 0.6) return false;
+    }
+    return true;
+  }
+  if (!aHasNotes && !bHasNotes) {
+    const aWords = lyricWordsFromEvents(a.events);
+    const bWords = lyricWordsFromEvents(b.events);
+    if (!aWords.length || !bWords.length) return false;
+    return (
+      overlapRatio(
+        new Set(aWords.map((word) => `${word.tick}:${word.text}`)),
+        new Set(bWords.map((word) => `${word.tick}:${word.text}`)),
+      ) >= 0.8
+    );
+  }
+  return false;
+}
+
+function assembleVocalEntries(parts: CollectedVocalPart[]): AutoChartTrackSetResult["tracks"] {
+  if (!parts.length) return [];
+  const cloneNotes = (notes: Note[]): Note[] => notes.map((note) => ({ ...note, id: uid() }));
+  const lead = parts[0];
+  const entries: AutoChartTrackSetResult["tracks"] = [
+    {
+      instrument: "vocals",
+      notes: cloneNotes(lead.notes),
+      events: lead.events,
+      trackName: lead.name,
+    },
+  ];
+  if (parts.length < 2) return entries;
+  const harmony = parts.slice(1, 3);
+  const leadWords = lyricWordsFromEvents(lead.events);
+  const harmSpans = mergePhraseSpans(
+    [lead.events, ...harmony.map((part) => part.events)].flatMap((events) => phraseSpansFromEvents(events)),
+  );
+  entries.push({
+    instrument: "harm1",
+    notes: cloneNotes(lead.notes),
+    events: eventsFromSpansAndWords(harmSpans, leadWords),
+    trackName: lead.name,
+  });
+  const firstHarmony = harmony[0];
+  const secondHarmony = harmony[1];
+  const harm2Spans = mergePhraseSpans(
+    [firstHarmony.events, ...(secondHarmony ? [secondHarmony.events] : [])].flatMap((events) =>
+      phraseSpansFromEvents(events),
+    ),
+  );
+  entries.push({
+    instrument: "harm2",
+    notes: cloneNotes(firstHarmony.notes),
+    events: eventsFromSpansAndWords(harm2Spans, lyricWordsFromEvents(firstHarmony.events)),
+    trackName: firstHarmony.name,
+  });
+  if (secondHarmony) {
+    entries.push({
+      instrument: "harm3",
+      notes: cloneNotes(secondHarmony.notes),
+      events: lyricOnlyEvents(lyricWordsFromEvents(secondHarmony.events)),
+      trackName: secondHarmony.name,
+    });
+  }
+  return entries;
 }
 
 function spreadTabChord(voices: Voice[], rawLanes: number[], maxLane: number): number[] {
@@ -264,16 +657,14 @@ function spreadTabChord(voices: Voice[], rawLanes: number[], maxLane: number): n
   );
 }
 
-export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoChartResult {
-  const resolution = options.resolution;
+function readTempoMaps(
+  file: MidiFile,
+  resolution: number,
+  useMidiTempo: boolean,
+): { bpms: BpmPoint[]; timeSigs: TimeSigPoint[] } {
   const scale = resolution / file.ppq;
-  const instrument: InstrumentId = options.instrument ?? "guitar";
-  const isVocals = instrument === "vocals";
-  const isDrums = instrument === "drums";
-  const isGhl = instrument.startsWith("ghl");
-
   const bpms: BpmPoint[] = [];
-  if (options.useMidiTempo) {
+  if (useMidiTempo) {
     for (const tempo of file.tempos) {
       const tick = Math.max(0, Math.round(tempo.tick * scale));
       const bpm = Math.round(midiTempoToBpm(tempo.usPerQuarter) * 1000) / 1000;
@@ -286,7 +677,7 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   bpms.sort((a, b) => a.tick - b.tick);
 
   const timeSigs: TimeSigPoint[] = [];
-  if (options.useMidiTempo) {
+  if (useMidiTempo) {
     for (const sig of file.timeSigs) {
       const tick = Math.max(0, Math.round(sig.tick * scale));
       if (!timeSigs.some((s) => s.tick === tick)) {
@@ -298,6 +689,18 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
     timeSigs.unshift({ tick: 0, numerator: 4, denominator: 4 });
   }
   timeSigs.sort((a, b) => a.tick - b.tick);
+  return { bpms, timeSigs };
+}
+
+export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoChartResult {
+  const resolution = options.resolution;
+  const scale = resolution / file.ppq;
+  const instrument: InstrumentId = options.instrument ?? "guitar";
+  const isVocals = instrument === "vocals";
+  const isDrums = instrument === "drums";
+  const isProKeys = instrument === "proKeys";
+  const isGhl = instrument.startsWith("ghl");
+  const { bpms, timeSigs } = readTempoMaps(file, resolution, options.useMidiTempo ?? true);
 
   const lyricCount = (track: MidiTrack): number =>
     track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length;
@@ -317,7 +720,18 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
       ? candidates.find((track) => track.index === options.trackIndex)
       : undefined) ??
     (isVocals
-      ? [...candidates].sort((a, b) => lyricCount(b) - lyricCount(a))[0]
+      ? [...candidates].sort(
+          (a, b) =>
+            lyricCount(b) - lyricCount(a) ||
+            b.notes.filter(
+              (note) =>
+                note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+            ).length -
+              a.notes.filter(
+                (note) =>
+                  note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+              ).length,
+        )[0]
       : [...candidates].sort((a, b) => {
           const aDrums = a.notes.every((n) => n.channel === 9) ? 1 : 0;
           const bDrums = b.notes.every((n) => n.channel === 9) ? 1 : 0;
@@ -327,31 +741,32 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   const trackName = chosen.name || `Track ${chosen.index + 1}`;
 
   if (isVocals) {
-    const events = vocalEventsFromTrack(chosen, file.ppq, resolution);
-    if (!events.length) {
-      throw new Error(`"${trackName}" has no lyrics to convert to vocals.`);
+    const part = vocalPartFromTrack(chosen, file.ppq, resolution);
+    if (!part.notes.length && !part.events.length) {
+      throw new Error(`"${trackName}" has no vocal notes or lyrics to convert to vocals.`);
     }
-    const lyricEvents = events.filter((event) => event.text.startsWith("lyric ")).length;
     return {
-      notes: [],
-      events,
+      notes: part.notes,
+      events: part.events,
       bpms,
       timeSigs,
       stats: {
         inputNotes: chosen.notes.length,
-        chartedNotes: 0,
+        chartedNotes: part.notes.length,
         chords: 0,
         skippedFast: 0,
         trackName,
         mapping: "pitch",
         openNotes: 0,
         instrument,
-        lyricEvents,
+        lyricEvents: part.lyricEvents,
       },
     };
   }
 
-  const rawNotes = chosen.notes;
+  const rawNotes = isProKeys
+    ? chosen.notes.filter((note) => note.pitch >= 10 && note.pitch <= 108)
+    : chosen.notes;
   if (!rawNotes.length) {
     throw new Error(`"${trackName}" has no notes to chart.`);
   }
@@ -422,6 +837,61 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
     }
   }
   const ordered = [...snapped.values()].sort((a, b) => a.tick - b.tick);
+
+  if (isProKeys) {
+    const maxChord = Math.max(1, Math.min(10, Math.round(options.maxSimultaneous)));
+    const sustainMinTicks = options.sustainMinBeats * resolution;
+    const sustainGapTicks = options.sustainGapBeats * resolution;
+    const keys: Note[] = [];
+    let chordCount = 0;
+    for (const attack of ordered) {
+      const hitKeys = [
+        ...new Set(
+          attack.voices.map((voice) => foldProKeysPitch(voice.pitch) - PRO_KEYS_MIN_PITCH),
+        ),
+      ].sort((a, b) => a - b);
+      const kept = hitKeys.slice(Math.max(0, hitKeys.length - maxChord));
+      if (kept.length > 1) chordCount += 1;
+      const length =
+        attack.durationTicks >= sustainMinTicks && attack.durationTicks > 0
+          ? Math.max(0, Math.round(attack.durationTicks - sustainGapTicks))
+          : 0;
+      for (const key of kept) {
+        keys.push({ id: uid(), tick: attack.tick, type: key, length });
+      }
+    }
+    const nextTickByKey = new Map<number, number>();
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const note = keys[i];
+      const next = nextTickByKey.get(note.type);
+      if (next != null && note.length > 0) {
+        note.length = Math.max(0, Math.min(note.length, next - note.tick - 1));
+      }
+      nextTickByKey.set(note.type, note.tick);
+    }
+    const timing = new Timing(resolution, bpms, timeSigs);
+    const finalNotes = simplifyNotesFor(instrument, keys, options.target, {
+      resolution,
+      bpmAtTick: (tick) => timing.bpmAtTick(tick),
+    });
+    return {
+      notes: finalNotes,
+      events: [],
+      bpms,
+      timeSigs,
+      stats: {
+        inputNotes: chosen.notes.length,
+        chartedNotes: finalNotes.length,
+        chords: chordCount,
+        skippedFast,
+        trackName,
+        mapping: "pitch",
+        openNotes: 0,
+        instrument,
+        lyricEvents: 0,
+      },
+    };
+  }
 
   const allPitches = ordered
     .flatMap((a) => a.voices.map((voice) => voice.pitch))

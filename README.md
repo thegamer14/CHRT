@@ -61,8 +61,9 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   text, tempo/time-signature and `FF 05` lyrics all come across. A picker shows what was found
   and lets you choose which instruments to import.
 - **Performance MIDI** (a tab export, a piano roll, a MIDI transcription) is not a Rock Band
-  chart — the same picker offers **Auto-chart a performance**, which lays out five-fret notes
-  per chosen track, one instrument each, with Expert charted and the lower difficulties reduced.
+  chart — the same picker offers **Auto-chart a performance**, which lays out notes per chosen
+  track (five-fret, six-fret GHL, Pro Keys, drums, or vocals with harmonies), with Expert charted
+  and the lower difficulties reduced.
 - **TTML lyrics** (Apple Music) are converted to `phrase_start` / `lyric` / `phrase_end` events
   with word timing, `-` syllable joins and backing vocals skipped.
 - **Rock Band packages** (`.con`, `_rb3con` and other plain STFS containers) are opened in place:
@@ -71,14 +72,18 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   cannot mix, so load the song's mp3/ogg next to it.
 - **Guitar Pro and MusicXML** (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`, `.musicxml`, `.xml`,
   `.mxl`) are read with alphaTab; every track is auto-charted into its instrument (five-fret,
-  six-fret GHL, drums, or vocal lyrics), with the score's tempo map, time signatures, sections
-  and lyrics carried over.
+  six-fret GHL, drums, Pro Keys for piano/keyboard tracks, or vocals), with the score's tempo
+  map, time signatures, sections and lyrics carried over. Keyboard tracks become Pro Keys;
+  vocal tracks keep their pitch notes and lyrics. When a vocal track holds a lead and backing
+  voice (separate voices, staves or several vocal tracks), the lead goes to PART VOCALS and
+  HARM1 and the backing parts go to HARM2 and HARM3.
 - Drop the tab **inside its song folder** and the audio and `song.ini` next to it are imported
   too — the tab file alone is only half a song.
 - Pro-drum accents and ghosts are read from `N 34–37` / `N 40–43` and from MIDI velocity
   (127/1 with `ENABLE_CHART_DYNAMICS`), edited with the Accent/Ghost buttons and written back.
-- Harmony vocals and real-guitar tracks are reported in the import summary instead of being
-  silently rewritten.
+- Real-guitar tracks are reported in the import summary instead of being silently rewritten.
+  Rock Band `.mid` files holding `PART VOCALS` + `HARM1`–`HARM3` or `PART REAL_KEYS_*` tracks can
+  be turned into the same vocal harmonies and Pro Keys with **Auto-chart a performance**.
 
 **Edit**
 - One timeline canvas: waveform, bar/beat grid, snap subdivisions, note lanes, star power
@@ -95,16 +100,32 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
 **Auto-chart from MIDI**
 Takes a MIDI track — or a Guitar Pro / MusicXML score (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`,
 `.gpdp`, `.musicxml`, `.xml`, `.mxl`), which is read into the same MIDI model — and converts it
-into any instrument: five-fret (Lead, Bass, Rhythm, Keys), six-fret GHL, drums, or Vocals.
-Notes get a density cap, chord cap, pitch → lane mapping with consistent hand motion,
+into any instrument: five-fret (Lead, Bass, Rhythm, Keys), Pro Keys, six-fret GHL, drums, or
+Vocals. Notes get a density cap, chord cap, pitch → lane mapping with consistent hand motion,
 repeat-fret avoidance and sustains from note lengths. Percussion tracks map General MIDI drum
 notes to kick, snare, hi-hat, tom and crash lanes with cymbal flags; any track can be sent to
-drums by pitch. Tracks with lyrics can become Vocals: words turn into timed lyric events with
-phrase markers. A draft to playtest, not a finished chart.
+drums by pitch. **Pro Keys** keeps the absolute piano pitch in MIDI notes 48–72 (C2–C4), wraps
+notes by octave into that range, keeps chords and sustains, and folds Medium/Easy into the
+17-key window. **Vocals** keep the track's pitch notes (36–84) and timed lyric words, with
+phrase markers built from the source's phrases, lyrics or note runs. When several vocal tracks
+or voices are charted together, the lead part becomes PART VOCALS and HARM1, and backing parts
+become HARM2 and HARM3 (identical harmony copies are skipped, extra parts are reported).
+A draft to playtest, not a finished chart.
 
 **Lower difficulties**
-"Reduce Expert →" builds a lower 5-fret difficulty using the documented conventions: lane caps
-(5 → 4 → 3), no 32nds, capped chords, shorter sustains, bigger gaps at higher tempos.
+"Reduce Expert →" builds a lower difficulty using the documented conventions. Five-fret/GHL:
+lane caps (5 → 4 → 3), no 32nds, capped chords, shorter sustains, bigger gaps at higher tempos.
+Pro Keys: Hard keeps all 25 keys with thinned 3-note chords; Medium and Easy fold notes into the
+17-key window, drop to single notes and open up the gaps.
+
+**Pro Keys, vocal pitches and harmonies**
+The editor has a 25-lane Pro Keys instrument (C2–C4) and HARM1–HARM3 vocal parts under Vocals.
+They export only in `notes.mid`: Pro Keys as `PART REAL_KEYS_X/H/M/E` (initial range marker on
+every difficulty, lane shifts on Expert/Hard when notes leave the 17-key window), vocals as
+`PART VOCALS` with pitch notes, lyrics and phrases, and harmonies as `HARM1`, `HARM2`, `HARM3`
+in that order (HARM1 carries the shared phrases and the lead line, HARM2 holds backing 1, HARM3
+holds the third part's lyrics without phrases). `.chart` files cannot hold any of these, so the
+export dialog turns on `notes.mid` automatically and warns if it is switched off.
 
 **Export**
 A zip with `FolderName/notes.chart`, `song.ini` and `song.ogg|mp3|wav`, ready for Clone Hero's
@@ -164,7 +185,9 @@ Not implemented: **PS3 `.pkg`** and **encrypted `.con` payloads**. A `.pkg` wrap
 EDAT, encrypted with a per-song key that only the console holds, so the chart cannot be recovered
 offline. Plain STFS packages (the usual Rock Band Network download, sometimes saved without an
 extension) are read directly; if a package is encrypted or non-standard CHRT says so and asks for
-an unpacked folder instead. Harmony vocals (HARM1–3) are dropped with a warning.
+an unpacked folder instead. In Rock Band chart import, HARM1–HARM3 and PART REAL_KEYS_* tracks are
+not read as pre-laid difficulty tracks; use Auto-chart a performance to chart them as vocal
+harmonies and Pro Keys.
 
 Third-party: Guitar Pro and MusicXML parsing is done by [alphaTab](https://alphatab.net), used
 unmodified under the MPL-2.0. Online lookup uses the public iTunes Search, MusicBrainz and LRCLIB

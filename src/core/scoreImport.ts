@@ -32,15 +32,16 @@ export interface ScoreImportResult {
 export function instrumentForName(name: string): InstrumentId | null {
   const value = name.toLowerCase();
   if (/drum|percussion|kit/.test(value)) return "drums";
-  if (/vocal|voice|choir|lyric/.test(value)) return "vocals";
+  if (/vocal|voice|choir|lyric|harmon(y|ies)\b|\bharm ?[1-3]\b|backing|\bbgv\b/.test(value)) return "vocals";
   if (/ghl|6-?fret/.test(value)) {
     if (/bass/.test(value)) return "ghlBass";
     if (/rhythm/.test(value)) return "ghlRhythm";
     return "ghlGuitar";
   }
+  if (/^part keys\b/.test(value.trim())) return "keys";
   if (/bass/.test(value)) return "bass";
-  if (/key|piano|synth|organ/.test(value)) return "keys";
   if (/rhythm/.test(value)) return "rhythm";
+  if (/real[ _-]?keys|pro[ _-]?keys|piano|keyboard|keys?\b|synth|organ/.test(value)) return "proKeys";
   if (/guitar|lead|gtr|git/.test(value)) return "guitar";
   return null;
 }
@@ -125,7 +126,113 @@ export async function readScoreFile(buffer: ArrayBuffer): Promise<ScoreImportRes
     if (text) sections.push({ tick: bar.start, text: `section ${text}` });
   });
 
+  const trackHasLyrics = (track: AlphaScore["tracks"][number]): boolean => {
+    for (const staff of track.staves) {
+      for (const bar of staff.bars) {
+        for (const voice of bar.voices) {
+          for (const beat of voice.beats ?? []) {
+            if (beat.lyrics?.some((line) => line?.trim())) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
   score.tracks.forEach((track, index) => {
+    const name = track.name?.trim() || `Track ${index + 1}`;
+    const guessed = instrumentForName(name);
+    const isVocalTrack = !track.isPercussion && (guessed === "vocals" || trackHasLyrics(track));
+
+    if (isVocalTrack) {
+      const streams: { order: number; notes: MidiNote[]; texts: MidiTextEvent[]; lyricWords: number }[] = [];
+      track.staves.forEach((staff, staffIndex) => {
+        const tunings = staff.stringTuning?.tunings ?? [];
+        const openPitchFor = (string: number): number | null => {
+          if (!tunings.length || string < 1 || string > tunings.length) return null;
+          return tunings[tunings.length - string];
+        };
+        for (const bar of staff.bars) {
+          bar.voices.forEach((voice, voiceIndex) => {
+            const order = staffIndex * 1000 + voiceIndex;
+            for (const beat of voice.beats ?? []) {
+              const startTick = Math.max(0, Math.round(beat.absolutePlaybackStart));
+              const beatNotes: MidiNote[] = [];
+              for (const note of beat.notes ?? []) {
+                if (!note || !Number.isFinite(note.realValue) || note.realValue <= 0) continue;
+                const openPitch = staff.isStringed ? openPitchFor(note.string) : null;
+                const tab =
+                  openPitch != null && note.fret >= 0
+                    ? { string: note.string, fret: note.fret, openPitch }
+                    : undefined;
+                beatNotes.push({
+                  startTick,
+                  endTick: Math.max(
+                    startTick + 1,
+                    startTick + Math.round(Math.max(1, beat.playbackDuration)),
+                  ),
+                  pitch: Math.round(note.realValue),
+                  velocity: 100,
+                  channel: 0,
+                  tab,
+                });
+              }
+              const lyric = beat.lyrics?.[0]?.trim();
+              if (!beatNotes.length && !lyric) continue;
+              let stream = streams.find((entry) => entry.order === order);
+              if (!stream) {
+                stream = { order, notes: [], texts: [], lyricWords: 0 };
+                streams.push(stream);
+              }
+              stream.notes.push(...beatNotes);
+              if (lyric) {
+                stream.texts.push({ tick: startTick, text: lyric, kind: "lyric" });
+                stream.lyricWords += 1;
+              }
+            }
+          });
+        }
+      });
+      const active = streams
+        .filter((stream) => stream.notes.length > 0 || stream.lyricWords > 0)
+        .sort((a, b) => a.order - b.order);
+      if (!active.length) {
+        tracks.push({ index: tracks.length, name, notes: [], programs: new Set(), texts: [] });
+        trackInfo.push({
+          index: tracks.length - 1,
+          name,
+          isPercussion: false,
+          notes: 0,
+          instrument: "vocals",
+          lyricCount: 0,
+        });
+        return;
+      }
+      active.forEach((stream, streamIndex) => {
+        const streamName = active.length > 1 ? `${name} ${streamIndex + 1}` : name;
+        stream.notes.sort((a, b) => a.startTick - b.startTick);
+        const lyricCount = stream.texts.filter(
+          (event) => event.kind === "lyric" && event.text.trim(),
+        ).length;
+        tracks.push({
+          index: tracks.length,
+          name: streamName,
+          notes: stream.notes,
+          programs: new Set(),
+          texts: stream.texts,
+        });
+        trackInfo.push({
+          index: tracks.length - 1,
+          name: streamName,
+          isPercussion: false,
+          notes: stream.notes.length,
+          instrument: "vocals",
+          lyricCount,
+        });
+      });
+      return;
+    }
+
     const notes: MidiNote[] = [];
     const texts: MidiTextEvent[] = [];
     let currentLine: ScoreLyricLine | null = null;
@@ -190,12 +297,11 @@ export async function readScoreFile(buffer: ArrayBuffer): Promise<ScoreImportRes
     }
 
     notes.sort((a, b) => a.startTick - b.startTick);
-    const name = track.name?.trim() || `Track ${index + 1}`;
-    const instrument = instrumentForName(name);
+    const instrument = guessed;
     const lyricCount = texts.filter((event) => event.kind === "lyric" && event.text.trim()).length;
-    tracks.push({ index, name, notes, programs: new Set(), texts });
+    tracks.push({ index: tracks.length, name, notes, programs: new Set(), texts });
     trackInfo.push({
-      index,
+      index: tracks.length - 1,
       name,
       isPercussion: track.isPercussion,
       notes: notes.length,

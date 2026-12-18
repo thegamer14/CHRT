@@ -18,7 +18,7 @@ import type {
   Note,
   TimeSigPoint,
 } from "../../core/types";
-import { INSTRUMENTS, INSTRUMENT_ORDER } from "../../core/types";
+import { HARMONY_INSTRUMENTS, INSTRUMENTS, TARGET_INSTRUMENTS } from "../../core/types";
 import { Button, Field, Modal, Toggle } from "../ui";
 
 export interface AutoChartPayload {
@@ -56,9 +56,10 @@ export function AutoChartDialog({
   const [midi, setMidi] = useState<MidiFile | null>(null);
   const [tracks, setTracks] = useState<MidiTrackInfo[]>([]);
   const [trackIndex, setTrackIndex] = useState<number | null>(null);
-  const [instrument, setInstrument] = useState<InstrumentId>(
-    INSTRUMENT_ORDER.includes(defaultInstrument) ? defaultInstrument : "guitar",
-  );
+  const [instrument, setInstrument] = useState<InstrumentId>(() => {
+    const fallback = HARMONY_INSTRUMENTS.includes(defaultInstrument) ? "vocals" : defaultInstrument;
+    return TARGET_INSTRUMENTS.includes(fallback) ? fallback : "guitar";
+  });
   const [sourceKind, setSourceKind] = useState<"midi" | "score">("midi");
   const [maxSimultaneous, setMaxSimultaneous] = useState(3);
   const [maxNotesPerSecond, setMaxNotesPerSecond] = useState(14);
@@ -108,6 +109,7 @@ export function AutoChartDialog({
           noteCount: track.notes,
           isDrumChannel: track.isPercussion,
           lyricCount: track.lyricCount,
+          vocalNoteCount: 0,
         }));
         setTracks(info);
         setTrackIndex(pickDefaultTrack(info));
@@ -187,7 +189,7 @@ export function AutoChartDialog({
   return (
     <Modal
       title="Auto-chart from MIDI"
-      subtitle="Turn a MIDI, Guitar Pro or MusicXML track into playable frets, GHL lanes, drums or vocal lyrics, then clean it up by hand."
+      subtitle="Turn a MIDI, Guitar Pro or MusicXML track into playable frets, GHL lanes, Pro Keys, drums or vocals, then clean it up by hand."
       onClose={onClose}
       wide
       footer={
@@ -195,7 +197,7 @@ export function AutoChartDialog({
           <span className="footer-note">
             {result
               ? result.stats.instrument === "vocals"
-                ? `${result.stats.lyricEvents} lyric events ready`
+                ? `${result.stats.chartedNotes} vocal notes · ${result.stats.lyricEvents} lyric words ready`
                 : `${result.stats.chartedNotes} Expert notes ready`
               : "Generate a preview first"}
           </span>
@@ -253,6 +255,13 @@ export function AutoChartDialog({
             {!tracks.length && defaultTrack != null && (
               <p className="panel-note">Track {defaultTrack + 1} will be used.</p>
             )}
+            {sourceKind === "score" && tracks.length > 1 && (
+              <p className="panel-note">
+                Scores with several vocal voices or backing-vocal tracks list each part separately
+                here. To split a lead and backing vocal into PART VOCALS, HARM1 and HARM2
+                automatically, open the score file directly instead.
+              </p>
+            )}
           </div>
 
           <div className="panel-section">
@@ -263,7 +272,7 @@ export function AutoChartDialog({
                 value={instrument}
                 onChange={(event) => setInstrument(event.target.value as InstrumentId)}
               >
-                {INSTRUMENT_ORDER.map((id) => (
+                {TARGET_INSTRUMENTS.map((id) => (
                   <option key={id} value={id}>
                     {INSTRUMENTS[id].name}
                   </option>
@@ -272,8 +281,10 @@ export function AutoChartDialog({
             </Field>
             <p className="panel-note">
               {instrument === "vocals"
-                ? "Vocals use the track's lyrics: they become phrase markers and timed lyric words instead of notes."
-                : "All four difficulties are written: Expert exactly as charted, then Hard, Medium and Easy reduced with the documented rules (thinning, chord limits, lane caps)."}
+                ? "Vocals keep the track's pitch notes and lyrics: notes become singable pitches, lyric words and phrase markers carry over. Only Expert is written. Lead and backing parts split into PART VOCALS, HARM1 and HARM2 automatically when you open a score or auto-chart several vocal tracks from a MIDI."
+                : instrument === "proKeys"
+                  ? "Expert keeps the full 25-key range, Hard is thinned and chord-capped, and Medium/Easy fold into the 17-key window. Pro Keys is written to notes.mid as PART REAL_KEYS_X/H/M/E, not notes.chart."
+                  : "All four difficulties are written: Expert exactly as charted, then Hard, Medium and Easy reduced with the documented rules (thinning, chord limits, lane caps)."}
             </p>
           </div>
 
@@ -382,12 +393,8 @@ export function AutoChartDialog({
               <div className="result-card">
                 <div className="result-grid">
                   <div>
-                    <dt>{result.stats.instrument === "vocals" ? "Lyrics" : "Notes"}</dt>
-                    <dd>
-                      {result.stats.instrument === "vocals"
-                        ? result.stats.lyricEvents
-                        : result.stats.chartedNotes}
-                    </dd>
+                    <dt>{result.stats.instrument === "vocals" ? "Vocal notes" : "Notes"}</dt>
+                    <dd>{result.stats.chartedNotes}</dd>
                   </div>
                   <div>
                     <dt>Chords</dt>

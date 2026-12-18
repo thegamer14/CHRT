@@ -95,8 +95,10 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
           <code>TS</code> sync lines, <code>S</code> phrase lines and <code>E</code> events — plus
           lyrics as <code>phrase_start</code> / <code>lyric</code> / <code>phrase_end</code> events.
           Lead, bass, rhythm, keys, 6-fret GHL, 4/5-lane drums with cymbals and double kick, and
-          vocals are supported. Pro-drum accents/ghosts and harmony vocals are dropped with a
-          warning rather than silently rewritten.
+          vocals are supported. Pro Keys (25 keys, C2–C4), vocal pitch notes and harmony vocals
+          (HARM1–HARM3) live only in notes.mid, so the export writes them there as PART REAL_KEYS_X/H/M/E
+          and PART VOCALS / HARM1–HARM3. Auto-charting a MIDI track or score into Vocals keeps the
+          pitches and lyrics, and split lead/backing parts become PART VOCALS, HARM1 and HARM2.
         </p>
       </section>
 

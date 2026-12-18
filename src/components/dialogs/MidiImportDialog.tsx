@@ -3,7 +3,7 @@ import type { MidiChartScan } from "../../core/midiChart";
 import { listMidiTracks, type MidiTrackInfo } from "../../core/autochart";
 import { instrumentForName } from "../../core/scoreImport";
 import type { InstrumentId } from "../../core/types";
-import { DIFFICULTIES, INSTRUMENTS, INSTRUMENT_ORDER } from "../../core/types";
+import { DIFFICULTIES, INSTRUMENTS, TARGET_INSTRUMENTS } from "../../core/types";
 import { Button, Modal } from "../ui";
 
 export interface MidiImportOptions {
@@ -29,20 +29,34 @@ const FALLBACK_INSTRUMENTS: InstrumentId[] = [
   "guitar",
   "bass",
   "rhythm",
+  "proKeys",
   "keys",
   "ghlGuitar",
   "ghlBass",
   "ghlRhythm",
 ];
 
-function preferredInstrument(track: MidiTrackInfo, used: Set<InstrumentId>): InstrumentId | null {
+function isVocalSource(track: MidiTrackInfo): boolean {
+  return instrumentForName(track.name) === "vocals" && (track.lyricCount > 0 || track.vocalNoteCount > 0);
+}
+
+function preferredInstrument(
+  track: MidiTrackInfo,
+  used: Set<InstrumentId>,
+  allowFallback = true,
+): InstrumentId | null {
   if (track.isDrumChannel) return used.has("drums") ? null : "drums";
   const guess = instrumentForName(track.name);
   if (guess === "vocals") {
-    if (track.lyricCount > 0 && !used.has("vocals")) return "vocals";
+    if (track.lyricCount > 0 || track.vocalNoteCount > 0) return "vocals";
+  } else if (guess === "proKeys") {
+    if (!used.has("proKeys")) return "proKeys";
+    if (/real[ _-]?keys|pro[ _-]?keys/.test(track.name.toLowerCase())) return null;
+    if (!used.has("keys")) return "keys";
   } else if (guess && !used.has(guess)) {
     return guess;
   }
+  if (!allowFallback) return null;
   return FALLBACK_INSTRUMENTS.find((candidate) => !used.has(candidate)) ?? null;
 }
 
@@ -83,11 +97,14 @@ export function MidiImportDialog({
       const used = new Set<InstrumentId>();
       const ranked = [...sourceTracks].sort((a, b) => b.noteCount - a.noteCount);
       ranked.forEach((track, index) => {
-        const instrument = index < 4 ? preferredInstrument(track, used) : null;
+        const vocal = isVocalSource(track);
+        const instrument = preferredInstrument(track, used, index < 6 || vocal);
         if (instrument) used.add(instrument);
+        const guess = instrumentForName(track.name);
+        const preset = guess && TARGET_INSTRUMENTS.includes(guess) ? guess : "guitar";
         out[track.index] = {
           enabled: Boolean(instrument),
-          instrument: instrument ?? (track.isDrumChannel ? "drums" : "guitar"),
+          instrument: instrument ?? (track.isDrumChannel ? "drums" : preset),
         };
       });
       return out;
@@ -280,10 +297,11 @@ export function MidiImportDialog({
       ) : (
         <>
           <p className="panel-note">
-            Turns the chosen track into notes on the target instrument — five-fret, six-fret GHL
-            or drum lanes — with density and chord limits, lane motion that follows the melody,
-            and long notes as sustains. A track with lyrics can become Vocals instead. Lower
-            difficulties are reduced from the result.
+            Turns each chosen track into notes on its target instrument — five-fret, six-fret GHL,
+            Pro Keys or drum lanes — with density and chord limits, lane motion that follows the
+            melody, and long notes as sustains. Tracks with lyrics or vocal pitches become Vocals:
+            the lead goes to PART VOCALS and HARM1, and extra vocal tracks become HARM2 and HARM3.
+            Lower difficulties are reduced from the result.
           </p>
 
           {sourceTracks.length === 0 ? (
@@ -320,7 +338,7 @@ export function MidiImportDialog({
                       disabled={!enabled}
                       onChange={(event) => setAutoInstrument(track.index, event.target.value as InstrumentId)}
                     >
-                      {INSTRUMENT_ORDER.map((id) => (
+                      {TARGET_INSTRUMENTS.map((id) => (
                         <option key={id} value={id}>
                           {INSTRUMENTS[id].name}
                         </option>
@@ -345,8 +363,8 @@ export function MidiImportDialog({
               </span>
             </label>
             <span className="midi-tempo muted mono">
-              Expert is charted directly · Hard, Medium and Easy are reduced from it · Vocals
-              convert the track's lyrics
+              Expert is charted directly · Hard, Medium and Easy are reduced from it · Vocal
+              tracks split into lead and HARM1–HARM3
             </span>
           </div>
         </>

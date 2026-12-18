@@ -12,11 +12,13 @@ import {
   emptyTrack,
   ensureTrack,
   findTrack,
+  isHarmonyInstrument,
+  isVocalPartInstrument,
   sortNotes,
   supportsReduction,
   uid,
 } from "./core/types";
-import { simplifyNotes, simplifyNotesFor } from "./core/simplify";
+import { simplifyNotesFor } from "./core/simplify";
 import { parseMidi } from "./core/midi";
 import { buildChartFromMidi, scanMidiForChart, type MidiChartScan } from "./core/midiChart";
 import { parseTtml, ttmlToLyricLines } from "./core/ttml";
@@ -48,6 +50,7 @@ import {
   lyricLines,
   phraseMarker,
   setLyricLineText,
+  sortChartEventList,
   sortChartEvents,
   writeLyricLines,
   type LyricLine,
@@ -147,10 +150,10 @@ export default function App() {
   const [lookupBusy, setLookupBusy] = useState(false);
 
   const timing = useMemo(() => Timing.fromChart(chart), [chart, revision]);
-  const track = useMemo(
-    () => findTrack(chart, instrument, difficulty) ?? emptyTrack(instrument, difficulty),
-    [chart, instrument, difficulty, revision],
-  );
+  const track = useMemo(() => {
+    const activeDifficulty = INSTRUMENTS[instrument].hasNotes ? difficulty : "Expert";
+    return findTrack(chart, instrument, activeDifficulty) ?? emptyTrack(instrument, activeDifficulty);
+  }, [chart, instrument, difficulty, revision]);
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const selectedNotes = useMemo(
     () => track.notes.filter((note) => selectionSet.has(note.id)),
@@ -569,7 +572,7 @@ export default function App() {
       resolution: chart.resolution,
       bpmAtTick: (tick: number) => timing.bpmAtTick(tick),
     };
-    const simplified = simplifyNotes(expert.notes, difficulty, context);
+    const simplified = simplifyNotesFor(instrument, expert.notes, difficulty, context);
     history.commit((c) => {
       const target = ensureTrack(c, instrument, difficulty);
       target.notes = simplified.map((note) => ({ ...note, id: uid() }));
@@ -927,7 +930,10 @@ export default function App() {
         0,
       ),
     })).sort((a, b) => b.count - a.count)[0];
-    if (best && best.count > 0) setInstrument(best.id);
+    if (best && best.count > 0) {
+      setInstrument(best.id);
+      if (!INSTRUMENTS[best.id].hasNotes) setDifficulty("Expert");
+    }
 
     if (imported.audio) {
       try {
@@ -1120,6 +1126,7 @@ export default function App() {
       "guitar",
       "bass",
       "rhythm",
+      "proKeys",
       "keys",
       "ghlGuitar",
       "ghlBass",
@@ -1128,7 +1135,10 @@ export default function App() {
     for (const track of score.tracks) {
       if (track.notes === 0 && track.lyricCount === 0) continue;
       const preferred = track.isPercussion ? "drums" : track.instrument;
-      if (preferred === "vocals") continue;
+      if (preferred === "vocals") {
+        requests.push({ trackIndex: track.index, instrument: "vocals" });
+        continue;
+      }
       if (track.notes === 0) continue;
       let target: InstrumentId | null = null;
       if (preferred === "drums") {
@@ -1169,7 +1179,8 @@ export default function App() {
         text: section.text,
       });
     }
-    if (score.lyricLines.length) {
+    const hasVocalResults = results.some((entry) => isVocalPartInstrument(entry.instrument));
+    if (score.lyricLines.length && !hasVocalResults) {
       writeLyricLines(
         chart,
         score.lyricLines.map((line) => ({
@@ -1369,7 +1380,12 @@ export default function App() {
   const applyAutoChart = (payload: AutoChartPayload) => {
     const isVocals = payload.instrument === "vocals";
     history.commit((c) => {
-      if (!isVocals) {
+      if (isVocals) {
+        const target = ensureTrack(c, "vocals", "Expert");
+        const notes = payload.notes.map((note) => ({ ...note, id: uid() }));
+        target.notes = payload.replace ? notes : [...target.notes, ...notes];
+        sortNotes(target.notes);
+      } else {
         for (const difficulty of DIFFICULTIES) {
           const target = ensureTrack(c, payload.instrument, difficulty);
           const notes = payload.difficulties[difficulty].map((note) => ({ ...note, id: uid() }));
@@ -1394,10 +1410,11 @@ export default function App() {
     setInstrument(payload.instrument);
     setDifficulty("Expert");
     setSelection([]);
+    const lyricWordCount = payload.events.filter((event) => isLyricEvent(event.text)).length;
     setToast({
       kind: "info",
       text: isVocals
-        ? `Added ${payload.events.length} lyric events from "${payload.trackName}".`
+        ? `Auto-charted vocals from "${payload.trackName}" — ${payload.notes.length} pitch notes and ${lyricWordCount} lyric words. It's a draft — playtest it.`
         : `Auto-charted ${payload.notes.length} Expert notes as ${INSTRUMENTS[payload.instrument].name} from "${payload.trackName}" and derived Hard, Medium and Easy. It's a draft — playtest it.`,
     });
   };
@@ -1614,6 +1631,7 @@ export default function App() {
           track={track}
           onInstrumentChange={(id) => {
             setInstrument(id);
+            if (!INSTRUMENTS[id].hasNotes) setDifficulty("Expert");
             setSelection([]);
           }}
           onDifficultyChange={(value) => {
@@ -1847,6 +1865,20 @@ function writeAutoChartedTracks(
       if (entry.events?.length) {
         chart.events.push(...entry.events.map((event) => ({ ...event, id: uid("e") })));
       }
+      if (entry.notes.length) {
+        ensureTrack(chart, "vocals", "Expert").notes = entry.notes.map((note) => ({
+          ...note,
+          id: uid(),
+        }));
+      }
+      continue;
+    }
+    if (isHarmonyInstrument(entry.instrument)) {
+      const target = ensureTrack(chart, entry.instrument, "Expert");
+      target.notes = entry.notes.map((note) => ({ ...note, id: uid() }));
+      target.events = sortChartEventList(
+        (entry.events ?? []).map((event) => ({ ...event, id: uid("e") })),
+      );
       continue;
     }
     ensureTrack(chart, entry.instrument, "Expert").notes = entry.notes.map((note) => ({

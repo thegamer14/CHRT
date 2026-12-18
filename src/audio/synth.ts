@@ -1,7 +1,8 @@
 import type { Chart } from "../core/types";
+import { isVocalPartInstrument } from "../core/types";
 import type { Timing } from "../core/timing";
 
-export type SynthVoice = "guitar" | "drums";
+export type SynthVoice = "guitar" | "keys" | "drums";
 
 export interface SynthEvent {
   time: number;
@@ -20,7 +21,9 @@ export function buildChartSynthEvents(chart: Chart, timing: Timing): SynthEvent[
   const offset = chart.meta.offset;
   for (const track of chart.tracks) {
     if (!track.notes.length) continue;
-    const voice: SynthVoice = track.instrument === "drums" ? "drums" : "guitar";
+    if (isVocalPartInstrument(track.instrument)) continue;
+    const voice: SynthVoice =
+      track.instrument === "drums" ? "drums" : track.instrument === "proKeys" ? "keys" : "guitar";
     for (const note of track.notes) {
       const time = timing.secondsAtTick(note.tick) + offset;
       const length =
@@ -106,8 +109,14 @@ export function scheduleVoice(
 
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime(frequencyFor(event.lane), when);
+  const isKeys = event.voice === "keys";
+  osc.type = isKeys ? "sine" : "triangle";
+  osc.frequency.setValueAtTime(
+    isKeys
+      ? 440 * 2 ** ((48 + Math.min(24, Math.max(0, event.lane)) - 69) / 12)
+      : frequencyFor(event.lane),
+    when,
+  );
   gain.gain.setValueAtTime(0.0001, when);
   gain.gain.exponentialRampToValueAtTime(0.16 * volume, when + 0.006);
   gain.gain.exponentialRampToValueAtTime(0.0001, when + span);

@@ -1,6 +1,6 @@
 import { parseChart, writeChart } from "./chartIO";
 import { parseMidi, tickToSeconds, type MidiFile } from "./midi";
-import { autoChartMidi, autoChartTrackSet } from "./autochart";
+import { autoChartMidi, autoChartTrackSet, phraseSpansFromEvents } from "./autochart";
 import { buildChartSynthEvents } from "../audio/synth";
 import { simplifyNotes, simplifyNotesFor } from "./simplify";
 import { Timing, snapTick } from "./timing";
@@ -439,17 +439,22 @@ check(
   vocalChart.events,
 );
 check(
-  "vocals chart has no notes",
-  vocalChart.notes.length === 0 && vocalChart.stats.chartedNotes === 0 && vocalChart.stats.lyricEvents === 3,
+  "vocals keep pitch notes and lyric events",
+  vocalChart.notes.length === 1 &&
+    vocalChart.notes[0].type === 60 - 36 &&
+    vocalChart.notes[0].tick === 0 &&
+    vocalChart.stats.chartedNotes === 1 &&
+    vocalChart.stats.lyricEvents === 3,
   vocalChart,
 );
-let vocalNoLyricsThrew = false;
-try {
-  autoChartMidi(tabMidi, { ...tabOptions, instrument: "vocals" });
-} catch {
-  vocalNoLyricsThrew = true;
-}
-check("lyric-less track is rejected for vocals", vocalNoLyricsThrew);
+const vocalNoLyrics = autoChartMidi(tabMidi, { ...tabOptions, instrument: "vocals" });
+check(
+  "lyric-less track still charts vocal pitches with phrases",
+  vocalNoLyrics.notes.length > 0 &&
+    vocalNoLyrics.events.some((event) => event.text === "phrase_start") &&
+    vocalNoLyrics.events.some((event) => event.text === "phrase_end"),
+  vocalNoLyrics,
+);
 const noLyrics = autoChartTrackSet(drumSourceMidi, [{ trackIndex: 0, instrument: "vocals" }], {
   resolution: 192,
 });
@@ -481,7 +486,7 @@ const mixedSet = autoChartTrackSet(
 );
 check(
   "track set carries vocal events and notes together",
-  mixedSet.tracks.some((entry) => entry.instrument === "vocals" && entry.events.length > 0 && entry.notes.length === 0) &&
+  mixedSet.tracks.some((entry) => entry.instrument === "vocals" && entry.events.length > 0 && entry.notes.length === 1) &&
     mixedSet.tracks.some((entry) => entry.instrument === "guitar" && entry.notes.length > 0),
   mixedSet,
 );
@@ -511,10 +516,10 @@ check("sanitise fills meta", broken.meta.artist === "");
 check("sanitise normalises bpm", broken.bpms.length === 1 && broken.bpms[0].tick === 0);
 check("sanitise keeps note", broken.tracks[0].notes.length === 1);
 const empty = createEmptyChart();
-check("empty chart has all tracks", empty.tracks.length === 33, empty.tracks.length);
+check("empty chart has all tracks", empty.tracks.length === 40, empty.tracks.length);
 const target = ensureTrack(empty, "drums", "Hard");
 target.notes.push({ id: uid(), tick: 0, type: 1, length: 0 });
-check("ensureTrack reuses existing track", empty.tracks.length === 33);
+check("ensureTrack reuses existing track", empty.tracks.length === 40);
 
 console.log("\n[full instrument set]");
 const richChart = parseChart(`[Song]
@@ -1368,6 +1373,433 @@ check(
   "score import keeps absolute bar timing",
   new Set(scoreTicks).size >= 5,
   scoreTicks,
+);
+
+console.log("\n[pro keys and harmony vocals]");
+check(
+  "keyboard names map to Pro Keys",
+  instrumentForName("Piano") === "proKeys" &&
+    instrumentForName("Pro Keys") === "proKeys" &&
+    instrumentForName("Synth Pad") === "proKeys",
+);
+check("Rock Band keys stay five-lane", instrumentForName("PART KEYS") === "keys");
+check(
+  "harmony and backing names map to vocals",
+  instrumentForName("HARM1") === "vocals" &&
+    instrumentForName("Backing Vocals") === "vocals" &&
+    instrumentForName("Lead Vocals") === "vocals",
+);
+
+const pianoMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Piano",
+      programs: new Set([0]),
+      texts: [],
+      notes: [
+        { startTick: 0, endTick: 480, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 0, endTick: 480, pitch: 64, velocity: 100, channel: 0 },
+        { startTick: 0, endTick: 480, pitch: 67, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 720, pitch: 36, velocity: 100, channel: 0 },
+        { startTick: 960, endTick: 1440, pitch: 84, velocity: 100, channel: 0 },
+        { startTick: 0, endTick: 10, pitch: 2, velocity: 100, channel: 0 },
+      ],
+    },
+  ],
+};
+const proKeys = autoChartMidi(pianoMidi, { ...tabOptions, trackIndex: 0, instrument: "proKeys" });
+check(
+  "Pro Keys keeps absolute pitches",
+  proKeys.notes.length === 5 &&
+    [12, 16, 19].every((type) => proKeys.notes.some((note) => note.tick === 0 && note.type === type)),
+  proKeys.notes,
+);
+check(
+  "Pro Keys wraps octaves into 48-72",
+  proKeys.notes.some((note) => note.tick === 192 && note.type === 0) &&
+    proKeys.notes.some((note) => note.tick === 384 && note.type === 24),
+  proKeys.notes,
+);
+check(
+  "Pro Keys ignores range markers and keeps sustains",
+  proKeys.notes.every((note) => note.type >= 0 && note.type <= 24 && note.length > 0),
+  proKeys.notes,
+);
+const pkContext = { resolution: 192, bpmAtTick: () => 120 };
+const proKeysEasy = simplifyNotesFor("proKeys", proKeys.notes, "Easy", pkContext);
+check(
+  "Pro Keys Easy folds into 17 keys with no sustains",
+  proKeysEasy.length > 0 && proKeysEasy.every((note) => note.type <= 16 && note.length === 0),
+  proKeysEasy,
+);
+const proKeysMedium = simplifyNotesFor("proKeys", proKeys.notes, "Medium", pkContext);
+check(
+  "Pro Keys Medium keeps single notes inside 17 keys",
+  proKeysMedium.length > 0 &&
+    proKeysMedium.every((note) => note.type <= 16) &&
+    new Set(proKeysMedium.map((note) => note.tick)).size === proKeysMedium.length,
+  proKeysMedium,
+);
+const proKeysHard = simplifyNotesFor("proKeys", proKeys.notes, "Hard", pkContext);
+check(
+  "Pro Keys Hard keeps the full key range",
+  proKeysHard.some((note) => note.type > 16),
+  proKeysHard,
+);
+
+const pkChart = createEmptyChart();
+pkChart.resolution = 192;
+ensureTrack(pkChart, "proKeys", "Expert").notes = proKeys.notes.map((note) => ({ ...note, id: uid() }));
+for (const difficulty of ["Hard", "Medium", "Easy"] as const) {
+  ensureTrack(pkChart, "proKeys", difficulty).notes = simplifyNotesFor(
+    "proKeys",
+    proKeys.notes,
+    difficulty,
+    pkContext,
+  ).map((note) => ({ ...note, id: uid() }));
+}
+const pkMidi = parseMidi(writeMidi(pkChart));
+const pkNames = pkMidi.tracks.map((track) => track.name);
+check(
+  "Pro Keys writes all four difficulty tracks",
+  ["PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E"].every((name) =>
+    pkNames.includes(name),
+  ),
+  pkNames,
+);
+const pkExpertOut = pkMidi.tracks.find((track) => track.name === "PART REAL_KEYS_X")!;
+check(
+  "Pro Keys Expert track keeps pitches and range shifts",
+  pkExpertOut.notes.filter((note) => note.pitch >= 48).length === 5 &&
+    pkExpertOut.notes.some((note) => note.pitch === 0 && note.startTick === 192) &&
+    pkExpertOut.notes.some((note) => note.pitch === 9 && note.startTick === 384),
+  pkExpertOut.notes,
+);
+const pkMediumOut = pkMidi.tracks.find((track) => track.name === "PART REAL_KEYS_M")!;
+check(
+  "Pro Keys Medium track has only the opening range marker",
+  pkMediumOut.notes.filter((note) => note.pitch <= 9).length === 1 &&
+    pkMediumOut.notes.some((note) => note.pitch <= 9 && note.startTick === 0),
+  pkMediumOut.notes,
+);
+const zeroChart = createEmptyChart();
+const zeroTrack = ensureTrack(zeroChart, "guitar", "Expert");
+zeroTrack.notes.push(
+  { id: uid(), tick: 0, type: 0, length: 0 },
+  { id: uid(), tick: 384, type: 2, length: 0 },
+);
+const zeroMidi = parseMidi(writeMidi(zeroChart));
+const zeroGuitar = zeroMidi.tracks.find((track) => track.name === "PART GUITAR")!;
+check(
+  "zero-length notes get a note-off in MIDI",
+  zeroGuitar.notes.length === 2 &&
+    zeroGuitar.notes[0].endTick === 1 &&
+    zeroGuitar.notes[1].endTick === 385,
+  zeroGuitar.notes,
+);
+
+const leadVocalNotes = [
+  { startTick: 0, endTick: 240, pitch: 60, velocity: 100, channel: 0 },
+  { startTick: 240, endTick: 480, pitch: 62, velocity: 100, channel: 0 },
+  { startTick: 480, endTick: 960, pitch: 65, velocity: 100, channel: 0 },
+];
+const leadVocalTexts = [
+  { tick: 0, text: "Hel-", kind: "lyric" as const },
+  { tick: 240, text: "lo", kind: "lyric" as const },
+  { tick: 480, text: "world", kind: "lyric" as const },
+];
+const backingVocalNotes = [
+  { startTick: 0, endTick: 240, pitch: 64, velocity: 100, channel: 0 },
+  { startTick: 480, endTick: 960, pitch: 67, velocity: 100, channel: 0 },
+];
+const backingVocalTexts = [
+  { tick: 0, text: "ooh", kind: "lyric" as const },
+  { tick: 480, text: "ah", kind: "lyric" as const },
+];
+const harmonyMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Backing Vocals",
+      programs: new Set(),
+      texts: backingVocalTexts,
+      notes: backingVocalNotes,
+    },
+    {
+      index: 1,
+      name: "Lead Vocals",
+      programs: new Set(),
+      texts: leadVocalTexts,
+      notes: leadVocalNotes,
+    },
+  ],
+};
+const harmonySet = autoChartTrackSet(
+  harmonyMidi,
+  [
+    { trackIndex: 1, instrument: "vocals" },
+    { trackIndex: 0, instrument: "vocals" },
+  ],
+  { resolution: 192 },
+);
+const leadEntry = harmonySet.tracks.find((entry) => entry.instrument === "vocals");
+const harm1Entry = harmonySet.tracks.find((entry) => entry.instrument === "harm1");
+const harm2Entry = harmonySet.tracks.find((entry) => entry.instrument === "harm2");
+check(
+  "two vocal tracks split into lead, HARM1 and HARM2",
+  Boolean(leadEntry && harm1Entry && harm2Entry) &&
+    harmonySet.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2",
+  harmonySet.tracks.map((entry) => entry.instrument),
+);
+check("lead vocal is chosen by name", leadEntry?.trackName === "Lead Vocals", leadEntry?.trackName);
+check(
+  "HARM1 carries the lead notes and lyrics",
+  Boolean(
+    harm1Entry &&
+      leadEntry &&
+      harm1Entry.notes.length === leadEntry.notes.length &&
+      harm1Entry.events.some((event) => event.text === "lyric Hel-"),
+  ),
+  harm1Entry?.events,
+);
+check(
+  "backing vocal becomes HARM2",
+  Boolean(
+    harm2Entry &&
+      harm2Entry.notes.length === 2 &&
+      harm2Entry.notes[0].type === 64 - 36 &&
+      harm2Entry.events.some((event) => event.text === "lyric ooh"),
+  ),
+  harm2Entry,
+);
+const harm1Spans = harm1Entry ? phraseSpansFromEvents(harm1Entry.events) : [];
+check(
+  "HARM1 phrases cover HARM2 notes",
+  Boolean(
+    harm2Entry &&
+      harm1Spans.length > 0 &&
+      harm2Entry.notes.every((note) =>
+        harm1Spans.some((span) => note.tick >= span.start && note.tick <= span.end),
+      ),
+  ),
+  { harm1Spans, harm2Notes: harm2Entry?.notes },
+);
+
+const multiChannelMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Vocals",
+      programs: new Set(),
+      texts: [...leadVocalTexts, ...backingVocalTexts],
+      notes: [
+        ...leadVocalNotes,
+        ...backingVocalNotes.map((note) => ({ ...note, pitch: note.pitch + 7, channel: 1 })),
+      ],
+    },
+  ],
+};
+const channelSet = autoChartTrackSet(
+  multiChannelMidi,
+  [{ trackIndex: 0, instrument: "vocals" }],
+  { resolution: 192 },
+);
+check(
+  "one MIDI vocal track with two channels splits into parts",
+  channelSet.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2" &&
+    channelSet.tracks[2]?.notes.length === 2,
+  channelSet.tracks.map((entry) => ({ instrument: entry.instrument, notes: entry.notes.length })),
+);
+
+const rbVocalMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    { index: 0, name: "PART VOCALS", programs: new Set(), texts: leadVocalTexts, notes: leadVocalNotes },
+    { index: 1, name: "HARM1", programs: new Set(), texts: leadVocalTexts, notes: leadVocalNotes },
+    { index: 2, name: "HARM2", programs: new Set(), texts: backingVocalTexts, notes: backingVocalNotes },
+    {
+      index: 3,
+      name: "HARM3",
+      programs: new Set(),
+      texts: [{ tick: 480, text: "hey", kind: "lyric" as const }],
+      notes: [{ startTick: 480, endTick: 720, pitch: 71, velocity: 100, channel: 0 }],
+    },
+  ],
+};
+const rbSet = autoChartTrackSet(
+  rbVocalMidi,
+  [0, 1, 2, 3].map((trackIndex) => ({ trackIndex, instrument: "vocals" as const })),
+  { resolution: 192 },
+);
+check(
+  "Rock Band vocal tracks split into lead and three harmonies",
+  rbSet.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2,harm3",
+  rbSet.tracks.map((entry) => entry.instrument),
+);
+check(
+  "duplicate HARM1 copy is skipped",
+  rbSet.skipped.some((entry) => entry.reason.includes("repeats another vocal part")),
+  rbSet.skipped,
+);
+const rbHarm2 = rbSet.tracks.find((entry) => entry.instrument === "harm2");
+const rbHarm3 = rbSet.tracks.find((entry) => entry.instrument === "harm3");
+check(
+  "HARM3 keeps its notes and lyric without phrases",
+  Boolean(
+    rbHarm3 &&
+      rbHarm3.notes.length === 1 &&
+      rbHarm3.notes[0].type === 71 - 36 &&
+      rbHarm3.events.some((event) => event.text === "lyric hey") &&
+      !rbHarm3.events.some((event) => event.text === "phrase_start" || event.text === "phrase_end"),
+  ),
+  rbHarm3,
+);
+const rbHarm2Spans = rbHarm2 ? phraseSpansFromEvents(rbHarm2.events) : [];
+check(
+  "HARM2 phrases cover HARM3 notes",
+  Boolean(rbHarm3 && rbHarm2Spans.some((span) => span.start <= 192 && span.end >= 192)),
+  { rbHarm2Spans, harm3: rbHarm3?.notes },
+);
+
+const vocalOutChart = createEmptyChart();
+vocalOutChart.resolution = 192;
+const outLead = rbSet.tracks.find((entry) => entry.instrument === "vocals")!;
+ensureTrack(vocalOutChart, "vocals", "Expert").notes = outLead.notes.map((note) => ({ ...note, id: uid() }));
+vocalOutChart.events = outLead.events.map((event) => ({ ...event, id: uid("e") }));
+for (const entry of rbSet.tracks.filter(
+  (item) => item.instrument === "harm1" || item.instrument === "harm2" || item.instrument === "harm3",
+)) {
+  const track = ensureTrack(vocalOutChart, entry.instrument, "Expert");
+  track.notes = entry.notes.map((note) => ({ ...note, id: uid() }));
+  track.events = entry.events.map((event) => ({ ...event, id: uid("e") }));
+}
+const vocalMidiOut = parseMidi(writeMidi(vocalOutChart));
+const vocalNamesOut = vocalMidiOut.tracks.map((track) => track.name);
+const vocIndex = vocalNamesOut.indexOf("PART VOCALS");
+const h1Index = vocalNamesOut.indexOf("HARM1");
+const h2Index = vocalNamesOut.indexOf("HARM2");
+const h3Index = vocalNamesOut.indexOf("HARM3");
+check(
+  "MIDI writes vocals and harmonies in order",
+  vocIndex >= 0 && vocIndex < h1Index && h1Index < h2Index && h2Index < h3Index,
+  vocalNamesOut,
+);
+const vocOut = vocalMidiOut.tracks[vocIndex];
+const h1Out = vocalMidiOut.tracks[h1Index];
+const h2Out = vocalMidiOut.tracks[h2Index];
+const h3Out = vocalMidiOut.tracks[h3Index];
+check(
+  "PART VOCALS exports pitches, phrases and lyrics",
+  Boolean(
+    vocOut &&
+      vocOut.notes.filter((note) => note.pitch === 105).length === 1 &&
+      [60, 62, 65].every((pitch) => vocOut.notes.some((note) => note.pitch === pitch)) &&
+      ["Hel-", "lo", "world"].every((word) =>
+        vocOut.texts.some((event) => event.kind === "lyric" && event.text === word),
+      ),
+  ),
+  vocOut,
+);
+check(
+  "HARM1 exports the lead line and shared phrases",
+  Boolean(
+    h1Out &&
+      h1Out.notes.filter((note) => note.pitch === 105).length === 1 &&
+      [60, 62, 65].every((pitch) => h1Out.notes.some((note) => note.pitch === pitch)),
+  ),
+  h1Out,
+);
+check(
+  "HARM2 exports backing pitches, phrases and lyrics",
+  Boolean(
+    h2Out &&
+      h2Out.notes.some((note) => note.pitch === 105) &&
+      [64, 67].every((pitch) => h2Out.notes.some((note) => note.pitch === pitch)) &&
+      h2Out.texts.some((event) => event.text === "ooh") &&
+      h2Out.texts.some((event) => event.text === "ah"),
+  ),
+  h2Out,
+);
+check(
+  "HARM3 exports its pitch and lyric without phrases",
+  Boolean(
+    h3Out &&
+      h3Out.notes.some((note) => note.pitch === 71) &&
+      h3Out.texts.some((event) => event.text === "hey") &&
+      !h3Out.notes.some((note) => note.pitch === 105),
+  ),
+  h3Out,
+);
+
+const scoreVocalNote = (
+  step: string,
+  octave: number,
+  duration: number,
+  voice: number,
+  type: string,
+  lyric?: string,
+) =>
+  `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration><voice>${voice}</voice><type>${type}</type>${
+    lyric ? `<lyric number="1"><syllabic>single</syllabic><text>${lyric}</text></lyric>` : ""
+  }</note>`;
+const vocalScoreXml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Vocal Split</work-title></work>
+  <part-list>
+    <score-part id="P1"><part-name>Piano</part-name></score-part>
+    <score-part id="P2"><part-name>Vocals</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      ${scoreVocalNote("C", 4, 1, 1, "quarter")}${scoreVocalNote("E", 4, 1, 1, "quarter")}${scoreVocalNote("G", 4, 2, 1, "half")}
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      ${scoreVocalNote("C", 4, 1, 1, "quarter", "Hel")}${scoreVocalNote("D", 4, 1, 1, "quarter", "lo")}${scoreVocalNote("E", 4, 2, 1, "half", "world")}
+      <backup><duration>4</duration></backup>
+      ${scoreVocalNote("E", 4, 2, 2, "half", "ooh")}${scoreVocalNote("G", 4, 2, 2, "half", "ah")}
+    </measure>
+  </part>
+</score-partwise>`;
+const vocalScoreImport = await readScoreFile(
+  new TextEncoder().encode(vocalScoreXml).buffer as ArrayBuffer,
+);
+const pianoInfo = vocalScoreImport.tracks.find((track) => track.name === "Piano");
+const vocalInfos = vocalScoreImport.tracks.filter((track) => track.instrument === "vocals");
+check(
+  "score Piano track maps to Pro Keys",
+  pianoInfo?.instrument === "proKeys" && pianoInfo.notes === 3,
+  pianoInfo,
+);
+check(
+  "score splits two vocal voices into separate tracks",
+  vocalInfos.length === 2 && vocalInfos.every((track) => track.notes > 0 && track.lyricCount > 0),
+  vocalInfos,
+);
+const scoreHarmony = autoChartTrackSet(
+  vocalScoreImport.midi,
+  vocalInfos.map((track) => ({ trackIndex: track.index, instrument: "vocals" as const })),
+  { resolution: 192 },
+);
+check(
+  "split score vocals become lead, HARM1 and HARM2",
+  scoreHarmony.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2",
+  scoreHarmony.tracks.map((entry) => entry.instrument),
 );
 
 if (failures > 0) {

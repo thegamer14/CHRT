@@ -8,11 +8,15 @@ export type InstrumentId =
   | "bass"
   | "rhythm"
   | "keys"
+  | "proKeys"
   | "ghlGuitar"
   | "ghlBass"
   | "ghlRhythm"
   | "drums"
-  | "vocals";
+  | "vocals"
+  | "harm1"
+  | "harm2"
+  | "harm3";
 
 export type InstrumentGroup = "guitar" | "drums" | "vocals";
 
@@ -51,6 +55,14 @@ const GHL_LANES: LaneDef[] = [
   { type: 4, name: "Black 2", color: GHL_COLORS[4] },
   { type: 8, name: "Black 3", color: GHL_COLORS[5] },
 ];
+
+const KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const BLACK_KEY_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
+const PRO_KEYS_LANES: LaneDef[] = Array.from({ length: 25 }, (_, index) => ({
+  type: index,
+  name: `${KEY_NAMES[index % 12]}${2 + Math.floor(index / 12)}`,
+  color: BLACK_KEY_PITCH_CLASSES.has(index % 12) ? "#3f6ea8" : "#8fd3ff",
+}));
 
 export const INSTRUMENTS: Record<InstrumentId, InstrumentDef> = {
   guitar: {
@@ -96,6 +108,16 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentDef> = {
     openType: 7,
     hasNotes: true,
     lanes: GUITAR_LANES,
+  },
+  proKeys: {
+    id: "proKeys",
+    name: "Pro Keys",
+    short: "PROK",
+    group: "guitar",
+    section: "",
+    iniKey: "diff_keys_real",
+    hasNotes: true,
+    lanes: PRO_KEYS_LANES,
   },
   ghlGuitar: {
     id: "ghlGuitar",
@@ -156,19 +178,75 @@ export const INSTRUMENTS: Record<InstrumentId, InstrumentDef> = {
     hasNotes: false,
     lanes: [],
   },
+  harm1: {
+    id: "harm1",
+    name: "Harmony 1",
+    short: "HARM1",
+    group: "vocals",
+    section: "",
+    iniKey: "",
+    hasNotes: false,
+    lanes: [],
+  },
+  harm2: {
+    id: "harm2",
+    name: "Harmony 2",
+    short: "HARM2",
+    group: "vocals",
+    section: "",
+    iniKey: "",
+    hasNotes: false,
+    lanes: [],
+  },
+  harm3: {
+    id: "harm3",
+    name: "Harmony 3",
+    short: "HARM3",
+    group: "vocals",
+    section: "",
+    iniKey: "",
+    hasNotes: false,
+    lanes: [],
+  },
 };
+
+export const HARMONY_INSTRUMENTS: InstrumentId[] = ["harm1", "harm2", "harm3"];
 
 export const INSTRUMENT_ORDER: InstrumentId[] = [
   "guitar",
   "bass",
   "rhythm",
   "keys",
+  "proKeys",
   "ghlGuitar",
   "ghlBass",
   "ghlRhythm",
   "drums",
   "vocals",
+  "harm1",
+  "harm2",
+  "harm3",
 ];
+
+export const TARGET_INSTRUMENTS: InstrumentId[] = INSTRUMENT_ORDER.filter(
+  (id) => !HARMONY_INSTRUMENTS.includes(id),
+);
+
+export function isHarmonyInstrument(instrument: InstrumentId): boolean {
+  return HARMONY_INSTRUMENTS.includes(instrument);
+}
+
+export function isVocalPartInstrument(instrument: InstrumentId): boolean {
+  return instrument === "vocals" || isHarmonyInstrument(instrument);
+}
+
+export const VOCAL_MIN_PITCH = 36;
+export const VOCAL_MAX_PITCH = 84;
+export const PRO_KEYS_MIN_PITCH = 48;
+export const PRO_KEYS_MAX_PITCH = 72;
+export const PRO_KEYS_MIN_KEY = 0;
+export const PRO_KEYS_MAX_KEY = 24;
+export const PRO_KEYS_LANE_SHIFTS = [0, 2, 4, 5, 7, 9];
 
 export const INSTRUMENT_GROUPS: { id: InstrumentGroup; label: string }[] = [
   { id: "guitar", label: "Guitar & Keys" },
@@ -185,7 +263,7 @@ export function difficultiesFor(instrument: InstrumentId): Difficulty[] {
 }
 
 export function supportsReduction(instrument: InstrumentId): boolean {
-  return ["guitar", "bass", "rhythm", "keys"].includes(instrument);
+  return ["guitar", "bass", "rhythm", "keys", "proKeys"].includes(instrument);
 }
 
 export interface Note {

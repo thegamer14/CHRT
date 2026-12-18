@@ -4,7 +4,8 @@ import { pickPeakLevel } from "../audio/engine";
 import { formatBpm, snapTick, type Timing } from "../core/timing";
 import { findPlacementTick } from "../core/placement";
 import type { Chart, InstrumentDef, Note, Track } from "../core/types";
-import { displayLyricLine, lyricLines } from "../core/lyrics";
+import { isHarmonyInstrument } from "../core/types";
+import { displayLyricLine, lyricLines, lyricLinesFromEvents } from "../core/lyrics";
 import { buildRows, timelineHeight, TOP_BAND_H, WAVE_H, RULER_H, SECTION_H, PHRASE_H, type RowInfo } from "./timelineLayout";
 
 export interface ViewWindow {
@@ -937,7 +938,9 @@ function drawLyricsBand(
   ctx.fillStyle = "rgba(255,255,255,0.012)";
   ctx.fillRect(0, top, width, height - top);
 
-  const lines = lyricLines(p.chart);
+  const lines = isHarmonyInstrument(p.instrument.id)
+    ? lyricLinesFromEvents(p.track.events)
+    : lyricLines(p.chart);
   const rowHeight = 24;
   const rowRight: number[] = [];
   const playheadTick = p.engine.playing
@@ -991,7 +994,9 @@ function drawLyricsBand(
     ctx.fillStyle = COLORS.text;
     ctx.textAlign = "center";
     ctx.fillText(
-      "No lyrics yet — import a .mid, .chart or TTML file, or add a line in the Lyrics tab",
+      p.instrument.id === "vocals"
+        ? "No lyrics yet — import a .mid, .chart or TTML file, or add a line in the Lyrics tab"
+        : "No lyrics on this harmony part yet — auto-chart a score or MIDI with backing vocals",
       width / 2,
       top + 44,
     );

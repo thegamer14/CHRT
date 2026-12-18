@@ -184,6 +184,85 @@ export function simplifyNotes(
   return simplifyLaneNotes(sourceNotes, target, context, FIVE_FRET_LANES);
 }
 
+export function foldProKeysKey(key: number, maxKey: number): number {
+  let value = Math.round(key);
+  while (value > maxKey) value -= 12;
+  while (value < 0) value += 12;
+  return Math.min(maxKey, Math.max(0, value));
+}
+
+function simplifyProKeysNotes(
+  sourceNotes: Note[],
+  target: Difficulty,
+  context: SimplifyContext,
+): Note[] {
+  const sorted = [...sourceNotes].sort((a, b) => a.tick - b.tick || a.type - b.type);
+  const flattened = target === "Medium" || target === "Easy";
+  const grouped: Note[] = [];
+  let index = 0;
+  while (index < sorted.length) {
+    const tick = sorted[index].tick;
+    const chord: Note[] = [];
+    while (index < sorted.length && sorted[index].tick === tick) {
+      chord.push(sorted[index]);
+      index += 1;
+    }
+    const mapped = chord.map((note) => ({
+      ...note,
+      type: flattened ? foldProKeysKey(note.type, 16) : note.type,
+    }));
+    const seen = new Set<number>();
+    let kept: Note[] = [];
+    for (const note of mapped) {
+      if (note.type < 0 || note.type > 24 || seen.has(note.type)) continue;
+      seen.add(note.type);
+      kept.push(note);
+    }
+    const maxChord = target === "Hard" ? 3 : 1;
+    if (kept.length > maxChord) {
+      const step = kept.length / maxChord;
+      const picked: Note[] = [];
+      for (let i = 0; i < maxChord; i++) picked.push(kept[Math.min(kept.length - 1, Math.floor(i * step + step / 2))]);
+      kept = picked;
+    }
+    grouped.push(...kept);
+  }
+
+  const thinned: Note[] = [];
+  for (const note of grouped) {
+    const rule = densityRule(target, context.bpmAtTick(note.tick));
+    const gapTicks = rule.gapBeats * context.resolution;
+    const previous = thinned[thinned.length - 1];
+    if (previous && note.tick - previous.tick < gapTicks - 1) continue;
+    thinned.push({ ...note });
+  }
+
+  for (let i = 0; i < thinned.length; i++) {
+    const note = thinned[i];
+    const rule = densityRule(target, context.bpmAtTick(note.tick));
+    if (!rule.keepSustains) {
+      note.length = 0;
+      continue;
+    }
+    let nextSame = Infinity;
+    for (let j = i + 1; j < thinned.length; j++) {
+      if (thinned[j].type === note.type) {
+        nextSame = thinned[j].tick;
+        break;
+      }
+    }
+    const gap = Math.max(1, Math.round(context.resolution / (target === "Hard" ? 8 : 4)));
+    const maxLength = Number.isFinite(nextSame) ? nextSame - note.tick - gap : Infinity;
+    const capped = Math.min(note.length, rule.maxSustainBeats * context.resolution, maxLength);
+    note.length = Math.max(0, Math.round(capped));
+    if (target === "Medium" && note.length > 0 && note.length < context.resolution / 8) {
+      note.length = 0;
+    }
+  }
+
+  return thinned;
+}
+
 export function simplifyNotesFor(
   instrument: InstrumentId,
   sourceNotes: Note[],
@@ -191,7 +270,12 @@ export function simplifyNotesFor(
   context: SimplifyContext,
 ): Note[] {
   if (target === "Expert") return sourceNotes.map((note) => ({ ...note }));
-  if (instrument === "vocals") return [];
+  if (instrument === "vocals" || instrument === "harm1" || instrument === "harm2" || instrument === "harm3") {
+    return [];
+  }
+  if (instrument === "proKeys") {
+    return simplifyProKeysNotes(sourceNotes, target, context);
+  }
   if (instrument.startsWith("ghl")) {
     return simplifyLaneNotes(sourceNotes, target, context, GHL_LANES);
   }

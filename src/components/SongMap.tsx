@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AudioEngine } from "../audio/engine";
 import type { Timing } from "../core/timing";
 import type { Chart, InstrumentDef, Track } from "../core/types";
-import { lyricLines } from "../core/lyrics";
+import { isHarmonyInstrument } from "../core/types";
+import { lyricLines, lyricLinesFromEvents } from "../core/lyrics";
 import { buildRows } from "./timelineLayout";
 import type { ViewWindow } from "./Timeline";
 
@@ -145,7 +146,10 @@ function drawSongMap(
   });
 
   if (!instrument.hasNotes) {
-    for (const line of lyricLines(chart)) {
+    const lines = isHarmonyInstrument(instrument.id)
+      ? lyricLinesFromEvents(track.events)
+      : lyricLines(chart);
+    for (const line of lines) {
       const x = xOf(timing.secondsAtTick(line.startTick));
       const endX = xOf(timing.secondsAtTick(line.endTick));
       ctx.fillStyle = "rgba(192,132,252,0.5)";

@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 5181 --strictPort",
+    "deploy": "npm run build && node scripts/publish.mjs",
     "test": "esbuild src/core/selftest.ts --bundle --platform=node --format=esm --outfile=.tmp/selftest.mjs --log-level=warning && node .tmp/selftest.mjs && esbuild src/io/selftestPackage.ts --bundle --platform=node --format=esm --outfile=.tmp/selftest-package.mjs --log-level=warning && node .tmp/selftest-package.mjs",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",

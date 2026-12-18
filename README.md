@@ -58,8 +58,10 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   `PART BASS`, `PART RHYTHM`, `PART KEYS`, `PART DRUMS`, `PART VOCALS` and the `PART * GHL`
   variants, split into difficulties by pitch band (96–100 = Expert, 84–88 = Hard, …). Star power
   (`116`), solos (`103`), fills (`120`), tap/HOPO flags (`104`/`101`), sections from `EVENTS`
-  text, tempo/time-signature and `FF 05` lyrics all come across. A picker shows what was found
-  and lets you choose which instruments to import.
+  text, tempo/time-signature and `FF 05` lyrics all come across. `PART VOCALS` keeps its pitch
+  notes, lyrics and phrases, and `HARM1`–`HARM3` become Harmony 1–3 (HARM1 is rebuilt as the lead
+  copy with shared phrases). A picker shows what was found and lets you choose which instruments
+  to import.
 - **Performance MIDI** (a tab export, a piano roll, a MIDI transcription) is not a Rock Band
   chart — the same picker offers **Auto-chart a performance**, which lays out notes per chosen
   track (five-fret, six-fret GHL, Pro Keys, drums, or vocals with harmonies), with Expert charted
@@ -82,8 +84,8 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
 - Pro-drum accents and ghosts are read from `N 34–37` / `N 40–43` and from MIDI velocity
   (127/1 with `ENABLE_CHART_DYNAMICS`), edited with the Accent/Ghost buttons and written back.
 - Real-guitar tracks are reported in the import summary instead of being silently rewritten.
-  Rock Band `.mid` files holding `PART VOCALS` + `HARM1`–`HARM3` or `PART REAL_KEYS_*` tracks can
-  be turned into the same vocal harmonies and Pro Keys with **Auto-chart a performance**.
+  Rock Band `.mid` files holding `PART VOCALS` + `HARM1`–`HARM3` import their vocal harmonies in
+  both modes; `PART REAL_KEYS_*` tracks can be turned into Pro Keys with **Auto-chart a performance**.
 
 **Edit**
 - One timeline canvas: waveform, bar/beat grid, snap subdivisions, note lanes, star power
@@ -185,9 +187,9 @@ Not implemented: **PS3 `.pkg`** and **encrypted `.con` payloads**. A `.pkg` wrap
 EDAT, encrypted with a per-song key that only the console holds, so the chart cannot be recovered
 offline. Plain STFS packages (the usual Rock Band Network download, sometimes saved without an
 extension) are read directly; if a package is encrypted or non-standard CHRT says so and asks for
-an unpacked folder instead. In Rock Band chart import, HARM1–HARM3 and PART REAL_KEYS_* tracks are
-not read as pre-laid difficulty tracks; use Auto-chart a performance to chart them as vocal
-harmonies and Pro Keys.
+an unpacked folder instead. In Rock Band chart import, PART VOCALS and HARM1–HARM3 become Vocals
+and Harmony 1–3; PART REAL_KEYS_* tracks are not read as pre-laid difficulty tracks, so use
+Auto-chart a performance to chart them as Pro Keys.
 
 Third-party: Guitar Pro and MusicXML parsing is done by [alphaTab](https://alphatab.net), used
 unmodified under the MPL-2.0. Online lookup uses the public iTunes Search, MusicBrainz and LRCLIB

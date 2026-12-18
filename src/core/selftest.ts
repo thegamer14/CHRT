@@ -633,6 +633,19 @@ check("midi star power imported", guitarExpert.phrases.length === 1, guitarExper
 check("midi section imported", midiResult.chart.events.some((e) => e.text === "section Intro"));
 check("midi lyrics imported", midiResult.lyrics === 2, midiResult.lyrics);
 check("midi lyric phrase closed", midiResult.chart.events.some((e) => e.text === "phrase_end"));
+const midiVocalTrack = midiResult.chart.tracks.find(
+  (t) => t.instrument === "vocals" && t.difficulty === "Expert",
+);
+check(
+  "midi vocal pitch notes imported",
+  Boolean(
+    midiVocalTrack &&
+      midiVocalTrack.notes.length === 2 &&
+      midiVocalTrack.notes.some((note) => note.type === 60 - 36) &&
+      midiVocalTrack.notes.some((note) => note.type === 62 - 36),
+  ),
+  midiVocalTrack?.notes,
+);
 check("midi tempo imported", Math.round(midiResult.chart.bpms[0].bpm) === 120, midiResult.chart.bpms);
 
 console.log("\n[TTML lyrics]");
@@ -1741,6 +1754,57 @@ check(
       !h3Out.notes.some((note) => note.pitch === 105),
   ),
   h3Out,
+);
+const vocalScanIn = scanMidiForChart(vocalMidiOut);
+const vocalImport = buildChartFromMidi(vocalMidiOut, {
+  trackIndexes: vocalScanIn.tracks
+    .filter((entry) => entry.importable && entry.total > 0)
+    .map((entry) => entry.trackIndex),
+});
+const importedVocals = vocalImport.chart.tracks.find(
+  (t) => t.instrument === "vocals" && t.difficulty === "Expert",
+);
+const importedHarm1 = vocalImport.chart.tracks.find(
+  (t) => t.instrument === "harm1" && t.difficulty === "Expert",
+);
+const importedHarm2 = vocalImport.chart.tracks.find(
+  (t) => t.instrument === "harm2" && t.difficulty === "Expert",
+);
+const importedHarm3 = vocalImport.chart.tracks.find(
+  (t) => t.instrument === "harm3" && t.difficulty === "Expert",
+);
+check(
+  "chart import keeps vocal pitch notes and lyrics",
+  Boolean(importedVocals && importedVocals.notes.length === 3 && vocalImport.lyrics === 3),
+  { notes: importedVocals?.notes, lyrics: vocalImport.lyrics },
+);
+check(
+  "chart import keeps HARM1-HARM3",
+  Boolean(
+    importedHarm1 &&
+      importedHarm1.notes.length === 3 &&
+      importedHarm2 &&
+      importedHarm2.notes.length === 2 &&
+      importedHarm3 &&
+      importedHarm3.notes.length === 1 &&
+      importedHarm3.events.some((event) => event.text === "lyric hey"),
+  ),
+  {
+    harm1: importedHarm1?.notes.length,
+    harm2: importedHarm2?.notes.length,
+    harm3: importedHarm3?.notes.length,
+  },
+);
+const importedHarm1Spans = importedHarm1 ? phraseSpansFromEvents(importedHarm1.events) : [];
+check(
+  "chart import HARM1 phrases cover HARM2 notes",
+  Boolean(
+    importedHarm2 &&
+      importedHarm2.notes.every((note) =>
+        importedHarm1Spans.some((span) => note.tick >= span.start && note.tick <= span.end),
+      ),
+  ),
+  importedHarm1Spans,
 );
 
 const scoreVocalNote = (

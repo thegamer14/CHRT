@@ -966,13 +966,15 @@ export default function App() {
     const midiFile = parseMidi(buffer);
     const scan = scanMidiForChart(midiFile);
     const audioFile = pickAudioFile(all);
+    const iniFile = all.find((candidate) => /(^|\/)song\.ini$/i.test(candidate.path));
+    const iniText = iniFile ? await iniFile.blob.text() : null;
     setMidiScan({
       scan,
       fileName: file.path.split("/").pop() ?? "notes.mid",
       audio: audioFile
         ? { blob: audioFile.blob, name: audioFile.path.split("/").pop() ?? "audio" }
         : null,
-      iniText: null,
+      iniText,
       note: null,
     });
     setDialog("midi");

@@ -48,8 +48,9 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
               <strong>Import.</strong> Drop a song folder, a zip, a bare notes.chart or notes.mid,
               a Guitar Pro / MusicXML score, a TTML lyric file, or just an audio file. Metadata
               comes from song.ini when present. A chart MIDI is read as a Rock Band chart, with a
-              picker for its instruments; a performance MIDI can instead be auto-charted the same
-              way a score is, one instrument per track. A score folder keeps its song.ogg and
+              picker for its instruments; PART VOCALS and HARM1–HARM3 come in as Vocals and
+              Harmony 1–3. A performance MIDI can instead be auto-charted the same way a score is,
+              one instrument per track. A score folder keeps its song.ogg and
               song.ini, so a tab and the song import together. A Rock Band package (.con or
               _rb3con, or a plain STFS file saved without an extension) is opened in place: its
               notes.mid and songs.dta come through, but the MOGG stems inside are not audio you
@@ -97,8 +98,8 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
           Lead, bass, rhythm, keys, 6-fret GHL, 4/5-lane drums with cymbals and double kick, and
           vocals are supported. Pro Keys (25 keys, C2–C4), vocal pitch notes and harmony vocals
           (HARM1–HARM3) live only in notes.mid, so the export writes them there as PART REAL_KEYS_X/H/M/E
-          and PART VOCALS / HARM1–HARM3. Auto-charting a MIDI track or score into Vocals keeps the
-          pitches and lyrics, and split lead/backing parts become PART VOCALS, HARM1 and HARM2.
+          and PART VOCALS / HARM1–HARM3. Importing or auto-charting vocals keeps the pitches and
+          lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3.
         </p>
       </section>
 

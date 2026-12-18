@@ -1,11 +1,16 @@
+import { autoChartTrackSet } from "./autochart";
 import { midiTempoToBpm, type MidiFile, type MidiNote, type MidiTrack } from "./midi";
-import { sortChartEvents } from "./lyrics";
+import { sortChartEventList, sortChartEvents } from "./lyrics";
 import { normalizeBpms, normalizeTimeSigs } from "./timing";
 import {
   INSTRUMENTS,
+  VOCAL_MAX_PITCH,
+  VOCAL_MIN_PITCH,
+  ensureTrack,
+  isHarmonyInstrument,
+  isVocalPartInstrument,
   type BpmPoint,
   type Chart,
-  type ChartEvent,
   type Difficulty,
   type InstrumentId,
   type Note,
@@ -27,6 +32,12 @@ const TRACK_ALIASES: Record<string, InstrumentId> = {
   "part drum": "drums",
   "part real_drums_ps": "drums",
   "part vocals": "vocals",
+  "harm1": "harm1",
+  "harm2": "harm2",
+  "harm3": "harm3",
+  "part harm1": "harm1",
+  "part harm2": "harm2",
+  "part harm3": "harm3",
 };
 
 const IGNORED_TRACKS = [
@@ -42,12 +53,6 @@ const IGNORED_TRACKS = [
   "part elite_drums",
   "part drums_2x",
   "part keys_anim_lh",
-  "harm1",
-  "harm2",
-  "harm3",
-  "part harm1",
-  "part harm2",
-  "part harm3",
 ];
 
 const DIFFICULTY_BY_INDEX: Difficulty[] = ["Easy", "Medium", "Hard", "Expert"];
@@ -60,6 +65,7 @@ export interface MidiChartTrack {
   total: number;
   importable: boolean;
   reason?: string;
+  lyricCount?: number;
 }
 
 export interface MidiChartScan {
@@ -96,15 +102,23 @@ function scanTrack(track: MidiTrack, enhancedOpens: boolean): MidiChartTrack {
   const instrument = TRACK_ALIASES[name] ?? null;
   const counts: Record<Difficulty, number> = { Easy: 0, Medium: 0, Hard: 0, Expert: 0 };
 
-  if (instrument === "vocals") {
-    counts.Expert = track.texts.filter((event) => event.kind === "lyric").length;
+  if (instrument && isVocalPartInstrument(instrument)) {
+    const lyricCount = track.texts.filter(
+      (event) => event.kind === "lyric" && event.text.trim(),
+    ).length;
+    const vocalNoteCount = track.notes.filter(
+      (note) =>
+        note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
+    ).length;
+    counts.Expert = vocalNoteCount;
     return {
       trackIndex: track.index,
       trackName: track.name || "(unnamed track)",
       instrument,
       counts,
-      total: counts.Expert,
+      total: Math.max(vocalNoteCount, lyricCount),
       importable: true,
+      lyricCount,
     };
   }
 
@@ -283,6 +297,7 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
 
   const selected = new Set(options.trackIndexes);
   const consumed = new Set<InstrumentId>();
+  const vocalTrackIndexes: number[] = [];
 
   for (const track of file.tracks) {
     if (!selected.has(track.index)) continue;
@@ -295,10 +310,8 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
     if (consumed.has(instrument)) continue;
     consumed.add(instrument);
 
-    if (instrument === "vocals") {
-      if (options.includeLyrics !== false) {
-        importVocals(chart, track, ppq, resolution);
-      }
+    if (isVocalPartInstrument(instrument)) {
+      vocalTrackIndexes.push(track.index);
       continue;
     }
 
@@ -310,46 +323,41 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
     });
   }
 
+  if (vocalTrackIndexes.length) {
+    const vocalSet = autoChartTrackSet(
+      file,
+      vocalTrackIndexes.map((trackIndex) => ({ trackIndex, instrument: "vocals" as InstrumentId })),
+      { resolution, target: "Expert" },
+    );
+    const keepLyrics = options.includeLyrics !== false;
+    for (const entry of vocalSet.tracks) {
+      const events = keepLyrics
+        ? entry.events
+        : entry.events.filter((event) => !/^lyric\s/i.test(event.text));
+      if (entry.instrument === "vocals") {
+        if (events.length) {
+          chart.events.push(...events.map((event) => ({ ...event, id: uid("e") })));
+        }
+        if (entry.notes.length) {
+          ensureTrack(chart, "vocals", "Expert").notes = entry.notes.map((note) => ({
+            ...note,
+            id: uid(),
+          }));
+        }
+      } else if (isHarmonyInstrument(entry.instrument)) {
+        const target = ensureTrack(chart, entry.instrument, "Expert");
+        target.notes = entry.notes.map((note) => ({ ...note, id: uid() }));
+        target.events = sortChartEventList(events.map((event) => ({ ...event, id: uid("e") })));
+      }
+    }
+    sortChartEvents(chart);
+  }
+
   if (!chart.tracks.some((entry) => entry.notes.length)) {
     warnings.push("The selected tracks produced no notes at the current 5-fret/drum layout.");
   }
 
   return { chart, warnings, lyrics: chart.events.filter((event) => /^lyric\s/i.test(event.text)).length };
-}
-
-function importVocals(chart: Chart, track: MidiTrack, ppq: number, resolution: number): void {
-  const lyricTexts = track.texts.filter((event) => event.kind === "lyric");
-  const phrases = spansOf(track.notes, 105);
-  const phraseTicks = phrases.map((span) => ({
-    start: toTicks(span.start, ppq, resolution),
-    end: toTicks(span.end, ppq, resolution),
-  }));
-
-  const events: ChartEvent[] = [];
-  for (const phrase of phraseTicks) {
-    events.push({ id: uid("e"), tick: phrase.start, text: "phrase_start" });
-    events.push({ id: uid("e"), tick: phrase.end, text: "phrase_end" });
-  }
-  for (const lyric of lyricTexts) {
-    events.push({
-      id: uid("e"),
-      tick: toTicks(lyric.tick, ppq, resolution),
-      text: `lyric ${lyric.text}`,
-    });
-  }
-  chart.events.push(...events);
-
-  const hasMarkers = phrases.length > 0;
-  if (!hasMarkers && lyricTexts.length) {
-    const ticks = lyricTexts.map((event) => toTicks(event.tick, ppq, resolution));
-    chart.events.push({ id: uid("e"), tick: Math.min(...ticks), text: "phrase_start" });
-    chart.events.push({
-      id: uid("e"),
-      tick: Math.max(...ticks) + Math.round(resolution / 2),
-      text: "phrase_end",
-    });
-  }
-  sortChartEvents(chart);
 }
 
 function importInstrumentTrack(

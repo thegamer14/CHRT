@@ -3,7 +3,7 @@ import type { MidiChartScan } from "../../core/midiChart";
 import { listMidiTracks, type MidiTrackInfo } from "../../core/autochart";
 import { instrumentForName } from "../../core/scoreImport";
 import type { InstrumentId } from "../../core/types";
-import { DIFFICULTIES, INSTRUMENTS, TARGET_INSTRUMENTS } from "../../core/types";
+import { DIFFICULTIES, INSTRUMENTS, TARGET_INSTRUMENTS, isVocalPartInstrument } from "../../core/types";
 import { Button, Modal } from "../ui";
 
 export interface MidiImportOptions {
@@ -35,6 +35,8 @@ const FALLBACK_INSTRUMENTS: InstrumentId[] = [
   "ghlBass",
   "ghlRhythm",
 ];
+
+const HELPER_TRACK_NAME = /^(events?|beat|venue|notes)$/i;
 
 function isVocalSource(track: MidiTrackInfo): boolean {
   return instrumentForName(track.name) === "vocals" && (track.lyricCount > 0 || track.vocalNoteCount > 0);
@@ -86,10 +88,16 @@ export function MidiImportDialog({
   const [includeStarPower, setIncludeStarPower] = useState(true);
 
   const midiTracks = useMemo(() => listMidiTracks(scan.file), [scan.file]);
-  const sourceTracks = useMemo(
-    () => midiTracks.filter((track) => track.noteCount > 0 || track.lyricCount > 0),
-    [midiTracks],
-  );
+  const sourceTracks = useMemo(() => {
+    const rockBandChart = midiTracks.some((track) =>
+      /^part (guitar|bass|rhythm|keys|drums|vocals)\b/i.test(track.name.trim()),
+    );
+    return midiTracks.filter(
+      (track) =>
+        (track.noteCount > 0 || track.lyricCount > 0) &&
+        !(rockBandChart && HELPER_TRACK_NAME.test(track.name.trim())),
+    );
+  }, [midiTracks]);
 
   const [autoSelection, setAutoSelection] = useState<Record<number, { enabled: boolean; instrument: InstrumentId }>>(
     () => {
@@ -133,7 +141,9 @@ export function MidiImportDialog({
     }));
 
   const chartTracks = scan.tracks.filter((track) => track.importable && track.total > 0);
-  const hasVocals = chartTracks.some((track) => track.instrument === "vocals");
+  const hasVocals = chartTracks.some(
+    (track) => track.instrument !== null && isVocalPartInstrument(track.instrument),
+  );
   const bpmCount = scan.bpms.length;
   const autoTracks = sourceTracks
     .filter((track) => autoSelection[track.index]?.enabled)
@@ -210,7 +220,8 @@ export function MidiImportDialog({
         <>
           <p className="panel-note">
             Read as a Rock Band / Clone Hero chart: pitches inside each difficulty band become
-            notes, and phrase notes become star power. Tempo comes from the MIDI itself
+            notes, and phrase notes become star power. PART VOCALS keeps its pitch notes, lyrics
+            and phrases, and HARM1–HARM3 become Harmony 1–3. Tempo comes from the MIDI itself
             {audioName ? `, with ${audioName} attached as the audio` : ", so import the song audio separately"}.
             A performance MIDI (a tab export, a piano roll) has no difficulty bands — switch to{" "}
             <strong>Auto-chart a performance</strong> for that.
@@ -245,8 +256,8 @@ export function MidiImportDialog({
                     </span>
                   </label>
                   <span className="midi-track-counts">
-                    {track.instrument === "vocals"
-                      ? `${track.counts.Expert} lyric events`
+                    {track.instrument && isVocalPartInstrument(track.instrument)
+                      ? `${track.counts.Expert} notes · ${track.lyricCount ?? 0} lyric words`
                       : DIFFICULTIES.map((difficulty) =>
                           track.counts[difficulty] ? `${difficulty[0]} ${track.counts[difficulty]}` : null,
                         )

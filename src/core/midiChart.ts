@@ -4,6 +4,8 @@ import { sortChartEventList, sortChartEvents } from "./lyrics";
 import { normalizeBpms, normalizeTimeSigs } from "./timing";
 import {
   INSTRUMENTS,
+  PRO_KEYS_MAX_PITCH,
+  PRO_KEYS_MIN_PITCH,
   VOCAL_MAX_PITCH,
   VOCAL_MIN_PITCH,
   ensureTrack,
@@ -25,6 +27,10 @@ const TRACK_ALIASES: Record<string, InstrumentId> = {
   "part bass": "bass",
   "part rhythm": "rhythm",
   "part keys": "keys",
+  "part real_keys_x": "proKeys",
+  "part real_keys_h": "proKeys",
+  "part real_keys_m": "proKeys",
+  "part real_keys_e": "proKeys",
   "part guitar ghl": "ghlGuitar",
   "part bass ghl": "ghlBass",
   "part rhythm ghl": "ghlRhythm",
@@ -40,12 +46,18 @@ const TRACK_ALIASES: Record<string, InstrumentId> = {
   "part harm3": "harm3",
 };
 
+const PRO_KEYS_TRACK_DIFFICULTY: Record<string, Difficulty> = {
+  "part real_keys_x": "Expert",
+  "part real_keys_h": "Hard",
+  "part real_keys_m": "Medium",
+  "part real_keys_e": "Easy",
+};
+
 const IGNORED_TRACKS = [
   "part guitar coop",
-  "part real_keys_x",
-  "part real_keys_h",
-  "part real_keys_m",
-  "part real_keys_e",
+  "part real_keys_anim_lh",
+  "part real_keys_anim_rh",
+  "part keys_anim_rh",
   "part real_guitar",
   "part real_guitar_22",
   "part real_bass",
@@ -61,6 +73,7 @@ export interface MidiChartTrack {
   trackIndex: number;
   trackName: string;
   instrument: InstrumentId | null;
+  difficulty?: Difficulty;
   counts: Record<Difficulty, number>;
   total: number;
   importable: boolean;
@@ -122,6 +135,21 @@ function scanTrack(track: MidiTrack, enhancedOpens: boolean): MidiChartTrack {
     };
   }
 
+  if (instrument === "proKeys") {
+    const difficulty = PRO_KEYS_TRACK_DIFFICULTY[name] ?? "Expert";
+    const keyCount = track.notes.filter(isProKeysNote).length;
+    counts[difficulty] = keyCount;
+    return {
+      trackIndex: track.index,
+      trackName: track.name || "(unnamed track)",
+      instrument,
+      difficulty,
+      counts,
+      total: keyCount,
+      importable: true,
+    };
+  }
+
   if (!instrument) {
     const ignored = IGNORED_TRACKS.includes(name);
     return {
@@ -150,6 +178,12 @@ function scanTrack(track: MidiTrack, enhancedOpens: boolean): MidiChartTrack {
     total: counts.Easy + counts.Medium + counts.Hard + counts.Expert,
     importable: true,
   };
+}
+
+function isProKeysNote(note: MidiNote): boolean {
+  return (
+    note.channel !== 9 && note.pitch >= PRO_KEYS_MIN_PITCH && note.pitch <= PRO_KEYS_MAX_PITCH
+  );
 }
 
 interface BandHit {
@@ -202,14 +236,16 @@ export function scanMidiForChart(file: MidiFile): MidiChartScan {
   const enhancedOpens = texts.some((event) => /^enhanced_opens$/i.test(event.text.trim()));
 
   const tracks = file.tracks.map((track) => scanTrack(track, enhancedOpens));
-  const seen = new Set<InstrumentId>();
+  const seen = new Set<string>();
   for (const entry of tracks) {
     if (!entry.instrument || !entry.importable) continue;
-    if (seen.has(entry.instrument)) {
+    const key =
+      entry.instrument === "proKeys" ? `proKeys:${entry.difficulty}` : entry.instrument;
+    if (seen.has(key)) {
       entry.importable = false;
       entry.reason = "Duplicate track — the first one wins";
     } else {
-      seen.add(entry.instrument);
+      seen.add(key);
     }
   }
 
@@ -296,7 +332,7 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
   }
 
   const selected = new Set(options.trackIndexes);
-  const consumed = new Set<InstrumentId>();
+  const consumed = new Set<string>();
   const vocalTrackIndexes: number[] = [];
 
   for (const track of file.tracks) {
@@ -307,8 +343,15 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
       warnings.push(`Skipped "${scanEntry?.trackName ?? track.name}": ${scanEntry?.reason ?? "unrecognised track"}.`);
       continue;
     }
-    if (consumed.has(instrument)) continue;
-    consumed.add(instrument);
+    const consumedKey =
+      instrument === "proKeys" ? `proKeys:${scanEntry.difficulty}` : instrument;
+    if (consumed.has(consumedKey)) continue;
+    consumed.add(consumedKey);
+
+    if (instrument === "proKeys") {
+      importProKeysTrack(chart, track, scanEntry.difficulty ?? "Expert", { ppq, resolution });
+      continue;
+    }
 
     if (isVocalPartInstrument(instrument)) {
       vocalTrackIndexes.push(track.index);
@@ -354,10 +397,38 @@ export function buildChartFromMidi(file: MidiFile, options: MidiChartOptions): M
   }
 
   if (!chart.tracks.some((entry) => entry.notes.length)) {
-    warnings.push("The selected tracks produced no notes at the current 5-fret/drum layout.");
+    warnings.push("The selected tracks produced no playable notes.");
   }
 
   return { chart, warnings, lyrics: chart.events.filter((event) => /^lyric\s/i.test(event.text)).length };
+}
+
+function importProKeysTrack(
+  chart: Chart,
+  track: MidiTrack,
+  difficulty: Difficulty,
+  context: { ppq: number; resolution: number },
+): void {
+  const { ppq, resolution } = context;
+  const target = ensureTrack(chart, "proKeys", difficulty);
+  const notes = new Map<string, Note>();
+  for (const note of track.notes) {
+    if (!isProKeysNote(note)) continue;
+    const tick = toTicks(note.startTick, ppq, resolution);
+    const end = Math.max(tick, toTicks(note.endTick, ppq, resolution));
+    const length = end - tick;
+    const type = note.pitch - PRO_KEYS_MIN_PITCH;
+    const key = `${tick}:${type}`;
+    const existing = notes.get(key);
+    if (existing) {
+      existing.length = Math.max(existing.length, length);
+      continue;
+    }
+    notes.set(key, { id: uid(), tick, type, length });
+  }
+  target.notes.push(
+    ...[...notes.values()].sort((a, b) => a.tick - b.tick || a.type - b.type),
+  );
 }
 
 function importInstrumentTrack(

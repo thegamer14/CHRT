@@ -99,7 +99,9 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
           vocals are supported. Pro Keys (25 keys, C2–C4), vocal pitch notes and harmony vocals
           (HARM1–HARM3) live only in notes.mid, so the export writes them there as PART REAL_KEYS_X/H/M/E
           and PART VOCALS / HARM1–HARM3. Importing or auto-charting vocals keeps the pitches and
-          lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3.
+          lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3. Rock
+          Band chart import reads PART REAL_KEYS_X/H/M/E as Pro Keys Expert/Hard/Medium/Easy and
+          reads their lane-shift markers as range shifts.
         </p>
       </section>
 

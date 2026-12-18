@@ -5,7 +5,7 @@ import { buildChartSynthEvents } from "../audio/synth";
 import { simplifyNotes, simplifyNotesFor } from "./simplify";
 import { Timing, snapTick } from "./timing";
 import { sanitizeChart } from "../io/project";
-import { createEmptyChart, ensureTrack, uid, type Note } from "./types";
+import { createEmptyChart, ensureTrack, uid, type Difficulty, type Note } from "./types";
 import {
   displayLyricLine,
   lyricLines,
@@ -1498,6 +1498,70 @@ check(
   pkMediumOut.notes.filter((note) => note.pitch <= 9).length === 1 &&
     pkMediumOut.notes.some((note) => note.pitch <= 9 && note.startTick === 0),
   pkMediumOut.notes,
+);
+const pkScan = scanMidiForChart(pkMidi);
+const pkSuffix: Record<Difficulty, string> = { Expert: "X", Hard: "H", Medium: "M", Easy: "E" };
+const pkPlayable = (name: string) =>
+  pkMidi.tracks
+    .find((track) => track.name === name)!
+    .notes.filter((note) => note.pitch >= 48 && note.pitch <= 72);
+check(
+  "Pro Keys tracks scan as Pro Keys per difficulty",
+  (["Expert", "Hard", "Medium", "Easy"] as const).every((difficulty) => {
+    const name = `PART REAL_KEYS_${pkSuffix[difficulty]}`;
+    const entry = pkScan.tracks.find((track) => track.trackName === name);
+    return Boolean(
+      entry &&
+        entry.instrument === "proKeys" &&
+        entry.difficulty === difficulty &&
+        entry.importable &&
+        entry.counts[difficulty] === pkPlayable(name).length &&
+        entry.total === pkPlayable(name).length,
+    );
+  }),
+  pkScan.tracks.map((entry) => [entry.trackName, entry.instrument, entry.difficulty, entry.total]),
+);
+const pkImported = buildChartFromMidi(pkMidi, {
+  trackIndexes: pkScan.tracks
+    .filter((entry) => entry.importable && entry.total > 0)
+    .map((entry) => entry.trackIndex),
+});
+check(
+  "chart import keeps Pro Keys notes on every difficulty",
+  (["Expert", "Hard", "Medium", "Easy"] as const).every((difficulty) => {
+    const source = pkPlayable(`PART REAL_KEYS_${pkSuffix[difficulty]}`);
+    const imported = pkImported.chart.tracks.find(
+      (track) => track.instrument === "proKeys" && track.difficulty === difficulty,
+    );
+    return Boolean(
+      imported &&
+        imported.notes.length === source.length &&
+        source.every((note) =>
+          imported.notes.some(
+            (out) =>
+              out.tick === note.startTick &&
+              out.type === note.pitch - 48 &&
+              out.length === note.endTick - note.startTick,
+          ),
+        ),
+    );
+  }),
+  pkImported.chart.tracks
+    .filter((track) => track.instrument === "proKeys")
+    .map((track) => [track.difficulty, track.notes.length]),
+);
+check(
+  "Pro Keys range markers import as range shifts, not notes",
+  pkExpertOut.notes.filter((note) => note.pitch <= 9).length === 3 &&
+    pkImported.chart.tracks
+      .filter((track) => track.instrument === "proKeys")
+      .every((track) => track.notes.every((note) => note.type >= 0 && note.type <= 24)) &&
+    pkImported.chart.tracks.find(
+      (track) => track.instrument === "proKeys" && track.difficulty === "Expert",
+    )?.notes.length === pkPlayable("PART REAL_KEYS_X").length,
+  pkImported.chart.tracks
+    .filter((track) => track.instrument === "proKeys")
+    .map((track) => [track.difficulty, track.notes.length]),
 );
 const zeroChart = createEmptyChart();
 const zeroTrack = ensureTrack(zeroChart, "guitar", "Expert");

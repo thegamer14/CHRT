@@ -85,7 +85,8 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   (127/1 with `ENABLE_CHART_DYNAMICS`), edited with the Accent/Ghost buttons and written back.
 - Real-guitar tracks are reported in the import summary instead of being silently rewritten.
   Rock Band `.mid` files holding `PART VOCALS` + `HARM1`–`HARM3` import their vocal harmonies in
-  both modes; `PART REAL_KEYS_*` tracks can be turned into Pro Keys with **Auto-chart a performance**.
+  both modes; `PART REAL_KEYS_X/H/M/E` import as Pro Keys Expert/Hard/Medium/Easy with their
+  lane shifts read as range shifts (not playable notes).
 
 **Edit**
 - One timeline canvas: waveform, bar/beat grid, snap subdivisions, note lanes, star power
@@ -188,8 +189,8 @@ EDAT, encrypted with a per-song key that only the console holds, so the chart ca
 offline. Plain STFS packages (the usual Rock Band Network download, sometimes saved without an
 extension) are read directly; if a package is encrypted or non-standard CHRT says so and asks for
 an unpacked folder instead. In Rock Band chart import, PART VOCALS and HARM1–HARM3 become Vocals
-and Harmony 1–3; PART REAL_KEYS_* tracks are not read as pre-laid difficulty tracks, so use
-Auto-chart a performance to chart them as Pro Keys.
+and Harmony 1–3; PART REAL_KEYS_X/H/M/E become Pro Keys Expert/Hard/Medium/Easy, and their
+lane-shift marker notes (pitches 0, 2, 4, 5, 7, 9) are read as range shifts, not notes.
 
 Third-party: Guitar Pro and MusicXML parsing is done by [alphaTab](https://alphatab.net), used
 unmodified under the MPL-2.0. Online lookup uses the public iTunes Search, MusicBrainz and LRCLIB

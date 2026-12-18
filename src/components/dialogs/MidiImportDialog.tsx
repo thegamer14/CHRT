@@ -221,7 +221,8 @@ export function MidiImportDialog({
           <p className="panel-note">
             Read as a Rock Band / Clone Hero chart: pitches inside each difficulty band become
             notes, and phrase notes become star power. PART VOCALS keeps its pitch notes, lyrics
-            and phrases, and HARM1–HARM3 become Harmony 1–3. Tempo comes from the MIDI itself
+            and phrases, HARM1–HARM3 become Harmony 1–3, and PART REAL_KEYS_X/H/M/E become Pro Keys
+            Expert/Hard/Medium/Easy with their lane shifts read as range shifts. Tempo comes from the MIDI itself
             {audioName ? `, with ${audioName} attached as the audio` : ", so import the song audio separately"}.
             A performance MIDI (a tab export, a piano roll) has no difficulty bands — switch to{" "}
             <strong>Auto-chart a performance</strong> for that.
@@ -258,11 +259,13 @@ export function MidiImportDialog({
                   <span className="midi-track-counts">
                     {track.instrument && isVocalPartInstrument(track.instrument)
                       ? `${track.counts.Expert} notes · ${track.lyricCount ?? 0} lyric words`
-                      : DIFFICULTIES.map((difficulty) =>
-                          track.counts[difficulty] ? `${difficulty[0]} ${track.counts[difficulty]}` : null,
-                        )
-                          .filter(Boolean)
-                          .join(" · ") || "no notes"}
+                      : track.instrument === "proKeys" && track.difficulty
+                        ? `${track.difficulty} ${track.counts[track.difficulty]} ${track.counts[track.difficulty] === 1 ? "note" : "notes"}`
+                        : DIFFICULTIES.map((difficulty) =>
+                            track.counts[difficulty] ? `${difficulty[0]} ${track.counts[difficulty]}` : null,
+                          )
+                            .filter(Boolean)
+                            .join(" · ") || "no notes"}
                   </span>
                 </li>
               );

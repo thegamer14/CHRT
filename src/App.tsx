@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioEngine } from "./audio/engine";
 import { buildChartSynthEvents } from "./audio/synth";
 import { formatBpm, snapTick, snapTicks, Timing } from "./core/timing";
-import type { Chart, Difficulty, InstrumentId, Note, Phrase, SongMeta } from "./core/types";
+import type { Chart, ChartEvent, Difficulty, InstrumentId, Note, Phrase, SongMeta } from "./core/types";
 import {
   DIFFICULTIES,
   INSTRUMENTS,
@@ -16,7 +16,7 @@ import {
   supportsReduction,
   uid,
 } from "./core/types";
-import { simplifyNotes } from "./core/simplify";
+import { simplifyNotes, simplifyNotesFor } from "./core/simplify";
 import { parseMidi } from "./core/midi";
 import { buildChartFromMidi, scanMidiForChart, type MidiChartScan } from "./core/midiChart";
 import { parseTtml, ttmlToLyricLines } from "./core/ttml";
@@ -44,8 +44,11 @@ import {
 import {
   addLyricLine,
   deleteLyricLine,
+  isLyricEvent,
   lyricLines,
+  phraseMarker,
   setLyricLineText,
+  sortChartEvents,
   writeLyricLines,
   type LyricLine,
 } from "./core/lyrics";
@@ -1067,15 +1070,14 @@ export default function App() {
         useMidiTempo: options.useMidiTempo,
       });
       if (!charted.tracks.length) {
-        throw new Error(
-          "None of those tracks could be charted — they may be drum-channel only or silent.",
-        );
+        throw new Error("None of those tracks could be charted — they may be empty or have no lyrics.");
       }
       if (charted.bpms.length) chart.bpms = charted.bpms;
       if (charted.timeSigs.length) chart.timeSigs = charted.timeSigs;
       writeAutoChartedTracks(chart, charted.tracks);
 
       const noteTotal = chart.tracks.reduce((sum, entry) => sum + entry.notes.length, 0);
+      const lyricTotal = chart.events.filter((event) => isLyricEvent(event.text)).length;
       const warnings = [
         ...charted.skipped.map(
           (entry) => `Skipped ${INSTRUMENTS[entry.instrument].name}: ${entry.reason}`,
@@ -1094,7 +1096,7 @@ export default function App() {
       setDialog(null);
       setToast({
         kind: "info",
-        text: `Auto-charted ${noteTotal} notes from ${charted.tracks.length} track(s) in ${midiScan.fileName}. Draft chart; playtest it.`,
+        text: `Auto-charted ${noteTotal} notes${lyricTotal ? ` and ${lyricTotal} lyric words` : ""} from ${charted.tracks.length} track(s) in ${midiScan.fileName}. Draft chart; playtest it.`,
       });
     } catch (cause) {
       setImportError(cause instanceof Error ? cause.message : "Auto-charting failed.");
@@ -1112,37 +1114,48 @@ export default function App() {
     chart.meta.artist = score.artist;
     chart.meta.album = score.album;
 
-    const melodic = score.tracks.filter(
-      (track) =>
-        track.notes > 0 &&
-        track.instrument &&
-        track.instrument !== "drums" &&
-        track.instrument !== "vocals",
-    );
-    if (!melodic.length) {
-      throw new Error(
-        "No melodic tracks were found in that score. Drum-only scores cannot be charted yet.",
-      );
-    }
-
     const used = new Set<InstrumentId>();
     const requests: AutoChartTrackRequest[] = [];
-    for (const track of melodic) {
-      const preferred = track.instrument as InstrumentId;
-      const choice = [preferred, "guitar", "bass", "rhythm", "keys"].find(
-        (candidate) => !used.has(candidate as InstrumentId),
-      );
-      if (!choice) continue;
-      used.add(choice as InstrumentId);
-      requests.push({ trackIndex: track.index, instrument: choice as InstrumentId });
+    const fallbackInstruments: InstrumentId[] = [
+      "guitar",
+      "bass",
+      "rhythm",
+      "keys",
+      "ghlGuitar",
+      "ghlBass",
+      "ghlRhythm",
+    ];
+    for (const track of score.tracks) {
+      if (track.notes === 0 && track.lyricCount === 0) continue;
+      const preferred = track.isPercussion ? "drums" : track.instrument;
+      if (preferred === "vocals") continue;
+      if (track.notes === 0) continue;
+      let target: InstrumentId | null = null;
+      if (preferred === "drums") {
+        target = used.has("drums") ? null : "drums";
+      } else if (preferred && !used.has(preferred)) {
+        target = preferred;
+      } else {
+        target = fallbackInstruments.find((candidate) => !used.has(candidate)) ?? null;
+      }
+      if (!target) continue;
+      used.add(target);
+      requests.push({ trackIndex: track.index, instrument: target });
+    }
+    if (!requests.length && !score.lyricLines.length) {
+      throw new Error("No tracks with notes or lyrics were found in that score.");
     }
 
-    const charted = autoChartTrackSet(score.midi, requests, {
-      resolution: chart.resolution,
-      target: "Expert",
-    });
+    const charted = requests.length
+      ? autoChartTrackSet(score.midi, requests, {
+          resolution: chart.resolution,
+          target: "Expert",
+        })
+      : { tracks: [], bpms: [], timeSigs: [], skipped: [] };
     const results = charted.tracks;
-    if (!results.length) throw new Error("That score had no notes a 5-fret chart can use.");
+    if (!results.length && !score.lyricLines.length) {
+      throw new Error("That score had no tracks that could be converted.");
+    }
 
     if (charted.bpms.length) chart.bpms = charted.bpms;
     if (charted.timeSigs.length) chart.timeSigs = charted.timeSigs;
@@ -1194,9 +1207,11 @@ export default function App() {
       sourceLabel: file.path.split("/").pop() ?? "score",
     });
     setDialog(null);
+    const converted = results.map((entry) => INSTRUMENTS[entry.instrument].name);
+    if (score.lyricLines.length > 0 && !converted.includes("Vocals")) converted.push("Vocals");
     setToast({
       kind: "info",
-      text: `Imported ${results.length} track(s) from ${file.path.split("/").pop()} — ${results.map((entry) => INSTRUMENTS[entry.instrument].name).join(", ")}.${audioName ? ` Audio: ${audioName}.` : " No audio next to the tab, so playback uses the guide track."} Draft chart; playtest it.`,
+      text: `Imported ${file.path.split("/").pop()} — ${converted.join(", ")}.${audioName ? ` Audio: ${audioName}.` : " No audio next to the tab, so playback uses the guide track."} Draft chart; playtest it.`,
     });
   };
 
@@ -1352,12 +1367,24 @@ export default function App() {
   };
 
   const applyAutoChart = (payload: AutoChartPayload) => {
+    const isVocals = payload.instrument === "vocals";
     history.commit((c) => {
-      for (const difficulty of DIFFICULTIES) {
-        const target = ensureTrack(c, payload.instrument, difficulty);
-        const notes = payload.difficulties[difficulty].map((note) => ({ ...note, id: uid() }));
-        target.notes = payload.replace ? notes : [...target.notes, ...notes];
-        sortNotes(target.notes);
+      if (!isVocals) {
+        for (const difficulty of DIFFICULTIES) {
+          const target = ensureTrack(c, payload.instrument, difficulty);
+          const notes = payload.difficulties[difficulty].map((note) => ({ ...note, id: uid() }));
+          target.notes = payload.replace ? notes : [...target.notes, ...notes];
+          sortNotes(target.notes);
+        }
+      }
+      if (payload.events.length) {
+        if (payload.replace && isVocals) {
+          c.events = c.events.filter(
+            (event) => !phraseMarker(event.text) && !isLyricEvent(event.text),
+          );
+        }
+        c.events.push(...payload.events.map((event) => ({ ...event, id: uid("e") })));
+        sortChartEvents(c);
       }
       if (payload.applyTempo && payload.bpms.length) {
         c.bpms = payload.bpms;
@@ -1369,7 +1396,9 @@ export default function App() {
     setSelection([]);
     setToast({
       kind: "info",
-      text: `Auto-charted ${payload.notes.length} Expert notes from "${payload.trackName}" and derived Hard, Medium and Easy. It's a draft — playtest it.`,
+      text: isVocals
+        ? `Added ${payload.events.length} lyric events from "${payload.trackName}".`
+        : `Auto-charted ${payload.notes.length} Expert notes as ${INSTRUMENTS[payload.instrument].name} from "${payload.trackName}" and derived Hard, Medium and Easy. It's a draft — playtest it.`,
     });
   };
 
@@ -1810,16 +1839,22 @@ async function findArchivedPackage(files: NamedFile[]): Promise<NamedFile | null
 
 function writeAutoChartedTracks(
   chart: Chart,
-  entries: { instrument: InstrumentId; notes: Note[] }[],
+  entries: { instrument: InstrumentId; notes: Note[]; events?: ChartEvent[] }[],
 ): void {
   const activeTiming = Timing.fromChart(chart);
   for (const entry of entries) {
+    if (entry.instrument === "vocals") {
+      if (entry.events?.length) {
+        chart.events.push(...entry.events.map((event) => ({ ...event, id: uid("e") })));
+      }
+      continue;
+    }
     ensureTrack(chart, entry.instrument, "Expert").notes = entry.notes.map((note) => ({
       ...note,
       id: uid(),
     }));
     for (const difficulty of ["Hard", "Medium", "Easy"] as Difficulty[]) {
-      const reduced = simplifyNotes(entry.notes, difficulty, {
+      const reduced = simplifyNotesFor(entry.instrument, entry.notes, difficulty, {
         resolution: chart.resolution,
         bpmAtTick: (tick) => activeTiming.bpmAtTick(tick),
       });
@@ -1829,6 +1864,7 @@ function writeAutoChartedTracks(
       }));
     }
   }
+  sortChartEvents(chart);
 }
 
 function normalizeTrackNotes(track: { notes: Note[] }) {

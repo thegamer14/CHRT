@@ -2,10 +2,10 @@ import { parseChart, writeChart } from "./chartIO";
 import { parseMidi, tickToSeconds, type MidiFile } from "./midi";
 import { autoChartMidi, autoChartTrackSet } from "./autochart";
 import { buildChartSynthEvents } from "../audio/synth";
-import { simplifyNotes } from "./simplify";
+import { simplifyNotes, simplifyNotesFor } from "./simplify";
 import { Timing, snapTick } from "./timing";
 import { sanitizeChart } from "../io/project";
-import { createEmptyChart, ensureTrack, uid } from "./types";
+import { createEmptyChart, ensureTrack, uid, type Note } from "./types";
 import {
   displayLyricLine,
   lyricLines,
@@ -27,7 +27,7 @@ import {
   withStarPowerSuggestions,
 } from "./starPower";
 import { findPlacementTick, laneOccupied } from "./placement";
-import { readScoreFile } from "./scoreImport";
+import { instrumentForName, readScoreFile } from "./scoreImport";
 
 let failures = 0;
 function check(label: string, condition: boolean, detail?: unknown) {
@@ -292,6 +292,199 @@ const missingTrack = autoChartTrackSet(midi, [{ trackIndex: 99, instrument: "bas
   resolution: 192,
 });
 check("track set falls back when a track is missing", missingTrack.tracks.length === 1, missingTrack);
+
+console.log("\n[all-instrument auto-chart]");
+check(
+  "GHL track names map to GHL instruments",
+  instrumentForName("GHL Guitar") === "ghlGuitar" &&
+    instrumentForName("GHL Bass") === "ghlBass" &&
+    instrumentForName("GHL Rhythm") === "ghlRhythm",
+);
+check("drum track names map to drums", instrumentForName("Drums") === "drums");
+
+const ghlChart = autoChartMidi(tabMidi, { ...tabOptions, instrument: "ghlGuitar" });
+const GHL_TYPES = [0, 1, 2, 3, 4, 8];
+check("GHL target is recorded", ghlChart.stats.instrument === "ghlGuitar", ghlChart.stats);
+check(
+  "GHL lanes use the six-fret set",
+  ghlChart.notes.every((note) => note.type === 7 || GHL_TYPES.includes(note.type)),
+  ghlChart.notes.map((note) => note.type),
+);
+check(
+  "GHL chart reaches the black-3 lane",
+  ghlChart.notes.some((note) => note.type === 8),
+  ghlChart.notes.map((note) => note.type),
+);
+check(
+  "GHL keeps the open low string",
+  ghlChart.notes.some((note) => note.tick === 0 && note.type === 7),
+  ghlChart.notes,
+);
+const ghlChord = ghlChart.notes.filter((note) => note.tick === 384);
+check(
+  "GHL chords use distinct lanes",
+  new Set(ghlChord.map((note) => note.type)).size === 2,
+  ghlChord,
+);
+
+const ghlSource: Note[] = [
+  { id: uid(), tick: 0, type: 8, length: 0 },
+  { id: uid(), tick: 0, type: 0, length: 0 },
+  { id: uid(), tick: 384, type: 8, length: 0 },
+];
+const ghlHard = simplifyNotesFor("ghlGuitar", ghlSource, "Hard", context);
+check(
+  "GHL reduction keeps six-lane types valid",
+  ghlHard.length > 0 && ghlHard.every((note) => [0, 1, 2, 3, 4, 7, 8].includes(note.type)),
+  ghlHard,
+);
+check(
+  "GHL Easy caps lanes to the low three",
+  simplifyNotesFor("ghlGuitar", ghlSource, "Easy", context).every((note) => note.type <= 2),
+  simplifyNotesFor("ghlGuitar", ghlSource, "Easy", context),
+);
+
+const drumSourceMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Drums",
+      programs: new Set(),
+      texts: [],
+      notes: [
+        { startTick: 0, endTick: 120, pitch: 36, velocity: 100, channel: 9 },
+        { startTick: 240, endTick: 360, pitch: 38, velocity: 100, channel: 9 },
+        { startTick: 480, endTick: 600, pitch: 42, velocity: 100, channel: 9 },
+        { startTick: 720, endTick: 840, pitch: 45, velocity: 100, channel: 9 },
+        { startTick: 960, endTick: 1080, pitch: 49, velocity: 100, channel: 9 },
+        { startTick: 1200, endTick: 1320, pitch: 51, velocity: 100, channel: 9 },
+      ],
+    },
+  ],
+};
+const drumChart = autoChartMidi(drumSourceMidi, { ...tabOptions, trackIndex: 0, instrument: "drums" });
+check("drum source charts to lanes", drumChart.stats.instrument === "drums");
+check(
+  "GM drum pitches map to kick, snare, hi-hat, tom, crash, ride",
+  drumChart.notes.map((note) => note.type).join(",") === "0,1,2,3,4,3",
+  drumChart.notes,
+);
+check("drum notes carry cymbal flags", drumChart.notes.filter((note) => note.type === 2)[0]?.cymbal === true && drumChart.notes.filter((note) => note.type === 4)[0]?.cymbal === true);
+check("tom is not a cymbal", drumChart.notes.filter((note) => note.type === 3)[0]?.cymbal === false);
+check("ride is a cymbal", drumChart.notes.filter((note) => note.type === 3)[1]?.cymbal === true);
+check("drum notes have no sustains", drumChart.notes.every((note) => note.length === 0));
+
+const melodyDrums = autoChartMidi(midi, { ...tabOptions, instrument: "drums" });
+check(
+  "melodic track converts to drums",
+  melodyDrums.notes.length === 2 && melodyDrums.notes.every((note) => note.type >= 0 && note.type <= 4 && note.length === 0),
+  melodyDrums.notes,
+);
+check(
+  "melodic drums mark cymbal lanes",
+  melodyDrums.notes.every((note) => note.type < 2 || typeof note.cymbal === "boolean"),
+  melodyDrums.notes,
+);
+
+const drumLaneNotes: Note[] = [
+  { id: uid(), tick: 0, type: 0, length: 0 },
+  { id: uid(), tick: 0, type: 1, length: 0 },
+  { id: uid(), tick: 48, type: 4, length: 0, cymbal: true },
+  { id: uid(), tick: 96, type: 2, length: 0, cymbal: true },
+];
+const drumHard = simplifyNotesFor("drums", drumLaneNotes, "Hard", context);
+check(
+  "drum reduction keeps lanes and cymbals",
+  drumHard.some((note) => note.type === 4 && note.cymbal === true) &&
+    drumHard.every((note) => note.type >= 0 && note.type <= 4),
+  drumHard,
+);
+const drumEasy = simplifyNotesFor("drums", drumLaneNotes, "Easy", context);
+check("drum reduction thins easy notes", drumEasy.length <= 1, drumEasy);
+
+const vocalTrackMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Vocals",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "Hel-", kind: "lyric" },
+        { tick: 240, text: "lo", kind: "lyric" },
+        { tick: 1440, text: "world", kind: "lyric" },
+      ],
+      notes: [
+        { startTick: 0, endTick: 1920, pitch: 105, velocity: 100, channel: 0 },
+        { startTick: 0, endTick: 240, pitch: 60, velocity: 100, channel: 0 },
+      ],
+    },
+  ],
+};
+const vocalChart = autoChartMidi(vocalTrackMidi, { ...tabOptions, trackIndex: 0, instrument: "vocals" });
+check(
+  "vocals produce lyric events",
+  vocalChart.events.filter((event) => event.text.startsWith("lyric ")).length === 3,
+  vocalChart.events,
+);
+check(
+  "vocals use the phrase markers",
+  vocalChart.events.filter((event) => event.text === "phrase_start").length === 1 &&
+    vocalChart.events.filter((event) => event.text === "phrase_end").length === 1,
+  vocalChart.events,
+);
+check(
+  "vocals chart has no notes",
+  vocalChart.notes.length === 0 && vocalChart.stats.chartedNotes === 0 && vocalChart.stats.lyricEvents === 3,
+  vocalChart,
+);
+let vocalNoLyricsThrew = false;
+try {
+  autoChartMidi(tabMidi, { ...tabOptions, instrument: "vocals" });
+} catch {
+  vocalNoLyricsThrew = true;
+}
+check("lyric-less track is rejected for vocals", vocalNoLyricsThrew);
+const noLyrics = autoChartTrackSet(drumSourceMidi, [{ trackIndex: 0, instrument: "vocals" }], {
+  resolution: 192,
+});
+check("vocals without lyrics lands in skipped", noLyrics.tracks.length === 0 && noLyrics.skipped.length === 1, noLyrics);
+
+const ghlSet = autoChartTrackSet(tabMidi, [{ trackIndex: 0, instrument: "ghlGuitar" }], {
+  resolution: 192,
+});
+check(
+  "track set supports GHL",
+  ghlSet.tracks[0]?.instrument === "ghlGuitar" && ghlSet.tracks[0].notes.length > 0,
+  ghlSet,
+);
+const drumSet = autoChartTrackSet(drumSourceMidi, [{ trackIndex: 0, instrument: "drums" }], {
+  resolution: 192,
+});
+check(
+  "track set supports drums",
+  drumSet.tracks[0]?.instrument === "drums" && drumSet.tracks[0].notes.length === 6,
+  drumSet,
+);
+const mixedSet = autoChartTrackSet(
+  vocalTrackMidi,
+  [
+    { trackIndex: 0, instrument: "guitar" },
+    { trackIndex: 0, instrument: "vocals" },
+  ],
+  { resolution: 192 },
+);
+check(
+  "track set carries vocal events and notes together",
+  mixedSet.tracks.some((entry) => entry.instrument === "vocals" && entry.events.length > 0 && entry.notes.length === 0) &&
+    mixedSet.tracks.some((entry) => entry.instrument === "guitar" && entry.notes.length > 0),
+  mixedSet,
+);
 
 console.log("\n[guide track]");
 const guideChart = createEmptyChart();

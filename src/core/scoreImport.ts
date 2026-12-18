@@ -9,6 +9,7 @@ export interface ScoreTrackInfo {
   isPercussion: boolean;
   notes: number;
   instrument: InstrumentId | null;
+  lyricCount: number;
 }
 
 export interface ScoreLyricLine {
@@ -32,6 +33,11 @@ export function instrumentForName(name: string): InstrumentId | null {
   const value = name.toLowerCase();
   if (/drum|percussion|kit/.test(value)) return "drums";
   if (/vocal|voice|choir|lyric/.test(value)) return "vocals";
+  if (/ghl|6-?fret/.test(value)) {
+    if (/bass/.test(value)) return "ghlBass";
+    if (/rhythm/.test(value)) return "ghlRhythm";
+    return "ghlGuitar";
+  }
   if (/bass/.test(value)) return "bass";
   if (/key|piano|synth|organ/.test(value)) return "keys";
   if (/rhythm/.test(value)) return "rhythm";
@@ -155,7 +161,7 @@ export async function readScoreFile(buffer: ArrayBuffer): Promise<ScoreImportRes
                 ),
                 pitch: Math.round(note.realValue),
                 velocity: 100,
-                channel: 0,
+                channel: track.isPercussion ? 9 : 0,
                 tab,
               });
             }
@@ -186,16 +192,15 @@ export async function readScoreFile(buffer: ArrayBuffer): Promise<ScoreImportRes
     notes.sort((a, b) => a.startTick - b.startTick);
     const name = track.name?.trim() || `Track ${index + 1}`;
     const instrument = instrumentForName(name);
-    if (track.isPercussion) {
-      warnings.push(`"${name}" is a percussion track — drum notation from scores is not converted yet.`);
-    }
+    const lyricCount = texts.filter((event) => event.kind === "lyric" && event.text.trim()).length;
     tracks.push({ index, name, notes, programs: new Set(), texts });
     trackInfo.push({
       index,
       name,
       isPercussion: track.isPercussion,
       notes: notes.length,
-      instrument: track.isPercussion ? null : instrument,
+      instrument: track.isPercussion ? "drums" : instrument,
+      lyricCount,
     });
   });
 

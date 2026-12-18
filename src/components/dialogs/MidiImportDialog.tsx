@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import type { MidiChartScan } from "../../core/midiChart";
-import { listMidiTracks } from "../../core/autochart";
+import { listMidiTracks, type MidiTrackInfo } from "../../core/autochart";
 import { instrumentForName } from "../../core/scoreImport";
 import type { InstrumentId } from "../../core/types";
-import { DIFFICULTIES, INSTRUMENTS } from "../../core/types";
+import { DIFFICULTIES, INSTRUMENTS, INSTRUMENT_ORDER } from "../../core/types";
 import { Button, Modal } from "../ui";
 
 export interface MidiImportOptions {
@@ -25,18 +25,25 @@ export interface MidiAutoChartOptions {
 
 type Mode = "chart" | "auto";
 
-const GUITAR_INSTRUMENTS: InstrumentId[] = ["guitar", "bass", "rhythm", "keys"];
+const FALLBACK_INSTRUMENTS: InstrumentId[] = [
+  "guitar",
+  "bass",
+  "rhythm",
+  "keys",
+  "ghlGuitar",
+  "ghlBass",
+  "ghlRhythm",
+];
 
-function preferredInstrument(name: string, used: Set<InstrumentId>): InstrumentId | null {
-  const guess = instrumentForName(name);
-  const candidates = [
-    guess && guess !== "drums" && guess !== "vocals" ? guess : null,
-    "guitar",
-    "bass",
-    "rhythm",
-    "keys",
-  ].filter((value): value is InstrumentId => Boolean(value));
-  return candidates.find((candidate) => !used.has(candidate)) ?? null;
+function preferredInstrument(track: MidiTrackInfo, used: Set<InstrumentId>): InstrumentId | null {
+  if (track.isDrumChannel) return used.has("drums") ? null : "drums";
+  const guess = instrumentForName(track.name);
+  if (guess === "vocals") {
+    if (track.lyricCount > 0 && !used.has("vocals")) return "vocals";
+  } else if (guess && !used.has(guess)) {
+    return guess;
+  }
+  return FALLBACK_INSTRUMENTS.find((candidate) => !used.has(candidate)) ?? null;
 }
 
 export function MidiImportDialog({
@@ -65,8 +72,8 @@ export function MidiImportDialog({
   const [includeStarPower, setIncludeStarPower] = useState(true);
 
   const midiTracks = useMemo(() => listMidiTracks(scan.file), [scan.file]);
-  const melodicTracks = useMemo(
-    () => midiTracks.filter((track) => track.noteCount > 0 && !track.isDrumChannel),
+  const sourceTracks = useMemo(
+    () => midiTracks.filter((track) => track.noteCount > 0 || track.lyricCount > 0),
     [midiTracks],
   );
 
@@ -74,13 +81,13 @@ export function MidiImportDialog({
     () => {
       const out: Record<number, { enabled: boolean; instrument: InstrumentId }> = {};
       const used = new Set<InstrumentId>();
-      const ranked = [...melodicTracks].sort((a, b) => b.noteCount - a.noteCount);
+      const ranked = [...sourceTracks].sort((a, b) => b.noteCount - a.noteCount);
       ranked.forEach((track, index) => {
-        const instrument = index < 3 ? preferredInstrument(track.name, used) : null;
+        const instrument = index < 4 ? preferredInstrument(track, used) : null;
         if (instrument) used.add(instrument);
         out[track.index] = {
           enabled: Boolean(instrument),
-          instrument: instrument ?? "guitar",
+          instrument: instrument ?? (track.isDrumChannel ? "drums" : "guitar"),
         };
       });
       return out;
@@ -111,7 +118,7 @@ export function MidiImportDialog({
   const chartTracks = scan.tracks.filter((track) => track.importable && track.total > 0);
   const hasVocals = chartTracks.some((track) => track.instrument === "vocals");
   const bpmCount = scan.bpms.length;
-  const autoTracks = melodicTracks
+  const autoTracks = sourceTracks
     .filter((track) => autoSelection[track.index]?.enabled)
     .map((track) => ({
       trackIndex: track.index,
@@ -273,22 +280,28 @@ export function MidiImportDialog({
       ) : (
         <>
           <p className="panel-note">
-            Turns played pitches into five-fret notes, the way a Guitar Pro tab is imported:
-            density and chord limits, lane motion that follows the melody, long notes become
-            sustains, and lower difficulties are reduced from the result. Pick the tracks and the
-            instrument each one lands on.
+            Turns the chosen track into notes on the target instrument — five-fret, six-fret GHL
+            or drum lanes — with density and chord limits, lane motion that follows the melody,
+            and long notes as sustains. A track with lyrics can become Vocals instead. Lower
+            difficulties are reduced from the result.
           </p>
 
-          {melodicTracks.length === 0 ? (
+          {sourceTracks.length === 0 ? (
             <p className="warning">
-              This MIDI only has drum-channel notes. Import it as a Rock Band chart, or chart the
-              drums by hand.
+              This MIDI has no notes or lyrics to chart. Import it as a Rock Band chart, or add
+              notes by hand.
             </p>
           ) : (
             <ul className="midi-track-list">
-              {melodicTracks.map((track) => {
+              {sourceTracks.map((track) => {
                 const entry = autoSelection[track.index];
                 const enabled = Boolean(entry?.enabled);
+                const counts = [
+                  track.noteCount > 0 ? `${track.noteCount} notes` : null,
+                  track.lyricCount > 0 ? `${track.lyricCount} lyric words` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <li
                     key={track.index}
@@ -298,7 +311,7 @@ export function MidiImportDialog({
                       <input type="checkbox" checked={enabled} onChange={() => toggleAuto(track.index)} />
                       <span className="midi-track-name">
                         {track.name}
-                        <span className="midi-track-map is-muted">{track.noteCount} notes</span>
+                        <span className="midi-track-map is-muted">{counts || "no notes"}</span>
                       </span>
                     </label>
                     <select
@@ -307,7 +320,7 @@ export function MidiImportDialog({
                       disabled={!enabled}
                       onChange={(event) => setAutoInstrument(track.index, event.target.value as InstrumentId)}
                     >
-                      {GUITAR_INSTRUMENTS.map((id) => (
+                      {INSTRUMENT_ORDER.map((id) => (
                         <option key={id} value={id}>
                           {INSTRUMENTS[id].name}
                         </option>
@@ -332,7 +345,8 @@ export function MidiImportDialog({
               </span>
             </label>
             <span className="midi-tempo muted mono">
-              Expert is charted directly · Hard, Medium and Easy are reduced from it
+              Expert is charted directly · Hard, Medium and Easy are reduced from it · Vocals
+              convert the track's lyrics
             </span>
           </div>
         </>

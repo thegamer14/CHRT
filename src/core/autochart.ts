@@ -1,7 +1,7 @@
-import { midiTempoToBpm, tickToSeconds, type MidiFile, type MidiNote } from "./midi";
-import { simplifyNotes } from "./simplify";
+import { midiTempoToBpm, tickToSeconds, type MidiFile, type MidiNote, type MidiTrack } from "./midi";
+import { simplifyNotesFor } from "./simplify";
 import { snapTick, Timing } from "./timing";
-import type { BpmPoint, Difficulty, InstrumentId, Note, TimeSigPoint } from "./types";
+import type { BpmPoint, ChartEvent, Difficulty, InstrumentId, Note, TimeSigPoint } from "./types";
 import { uid } from "./types";
 
 export interface MidiTrackInfo {
@@ -9,6 +9,7 @@ export interface MidiTrackInfo {
   name: string;
   noteCount: number;
   isDrumChannel: boolean;
+  lyricCount: number;
 }
 
 export type LaneMapping = "pitch" | "tab";
@@ -25,10 +26,12 @@ export interface AutoChartOptions {
   quantizeDenominator: number;
   useMidiTempo: boolean;
   laneMapping?: LaneMapping;
+  instrument?: InstrumentId;
 }
 
 export interface AutoChartResult {
   notes: Note[];
+  events: ChartEvent[];
   bpms: BpmPoint[];
   timeSigs: TimeSigPoint[];
   stats: {
@@ -39,6 +42,8 @@ export interface AutoChartResult {
     trackName: string;
     mapping: LaneMapping;
     openNotes: number;
+    instrument: InstrumentId;
+    lyricEvents: number;
   };
 }
 
@@ -48,6 +53,7 @@ export function listMidiTracks(file: MidiFile): MidiTrackInfo[] {
     name: track.name || `Track ${track.index + 1}`,
     noteCount: track.notes.length,
     isDrumChannel: track.notes.length > 0 && track.notes.every((n) => n.channel === 9),
+    lyricCount: track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length,
   }));
 }
 
@@ -66,7 +72,7 @@ export interface AutoChartTrackRequest {
 }
 
 export interface AutoChartTrackSetResult {
-  tracks: { instrument: InstrumentId; notes: Note[]; trackName: string }[];
+  tracks: { instrument: InstrumentId; notes: Note[]; events: ChartEvent[]; trackName: string }[];
   bpms: BpmPoint[];
   timeSigs: TimeSigPoint[];
   skipped: { instrument: InstrumentId; reason: string }[];
@@ -104,8 +110,9 @@ export function autoChartTrackSet(
         quantizeDenominator: rules.quantizeDenominator,
         useMidiTempo: options.useMidiTempo ?? true,
         laneMapping: options.laneMapping,
+        instrument: request.instrument,
       });
-      if (!result.notes.length) continue;
+      if (!result.notes.length && !result.events.length) continue;
       if (!bpms.length) {
         bpms = result.bpms;
         timeSigs = result.timeSigs;
@@ -113,6 +120,7 @@ export function autoChartTrackSet(
       tracks.push({
         instrument: request.instrument,
         notes: result.notes,
+        events: result.events,
         trackName: result.stats.trackName,
       });
     } catch (cause) {
@@ -139,7 +147,104 @@ interface Attack {
   durationTicks: number;
 }
 
-function spreadTabChord(voices: Voice[], rawLanes: number[]): number[] {
+interface DrumHit {
+  type: number;
+  cymbal?: boolean;
+  doubleKick?: boolean;
+}
+
+function drumHitForPitch(pitch: number): DrumHit {
+  if (pitch === 35 || pitch === 36) return { type: 0 };
+  if (pitch === 37 || pitch === 38 || pitch === 39 || pitch === 40) return { type: 1 };
+  if (pitch === 42 || pitch === 44 || pitch === 46) return { type: 2, cymbal: true };
+  if (pitch === 51 || pitch === 53 || pitch === 59) return { type: 3, cymbal: true };
+  if (pitch === 49 || pitch === 52 || pitch === 55 || pitch === 57) return { type: 4, cymbal: true };
+  if (pitch >= 41 && pitch <= 50) return { type: 3, cymbal: false };
+  if (pitch < 35) return { type: 0 };
+  if (pitch < 38) return { type: 1 };
+  if (pitch < 48) return { type: 2, cymbal: true };
+  if (pitch < 55) return { type: 3, cymbal: false };
+  return { type: 4, cymbal: true };
+}
+
+const MELODIC_DRUM_LANES: DrumHit[] = [
+  { type: 0 },
+  { type: 1 },
+  { type: 2, cymbal: true },
+  { type: 3, cymbal: false },
+  { type: 4, cymbal: true },
+];
+
+interface VocalLine {
+  start: number;
+  end: number;
+  words: { tick: number; text: string }[];
+}
+
+function vocalEventsFromTrack(track: MidiTrack, ppq: number, resolution: number): ChartEvent[] {
+  const scale = resolution / ppq;
+  const lyrics = track.texts
+    .filter((event) => event.kind === "lyric" && event.text.trim())
+    .map((event) => ({
+      tick: Math.max(0, Math.round(event.tick * scale)),
+      text: event.text.trim(),
+    }))
+    .sort((a, b) => a.tick - b.tick);
+  if (!lyrics.length) return [];
+
+  const spans = track.notes
+    .filter((note) => note.pitch === 105)
+    .map((note) => ({
+      start: Math.max(0, Math.round(note.startTick * scale)),
+      end: Math.max(1, Math.round(Math.max(note.endTick, note.startTick + 1) * scale)),
+    }))
+    .sort((a, b) => a.start - b.start);
+
+  const spanLines: VocalLine[] = spans.map((span) => ({
+    start: span.start,
+    end: span.end,
+    words: [],
+  }));
+  const plainLines: VocalLine[] = [];
+  for (const word of lyrics) {
+    const spanIndex = spans.findIndex((span) => word.tick >= span.start && word.tick < span.end);
+    if (spanIndex >= 0) {
+      spanLines[spanIndex].words.push(word);
+      continue;
+    }
+    const last = plainLines[plainLines.length - 1];
+    if (last && word.tick - last.words[last.words.length - 1].tick < resolution * 4) {
+      last.words.push(word);
+      last.end = word.tick + Math.round(resolution / 2);
+    } else {
+      plainLines.push({
+        start: word.tick,
+        end: word.tick + Math.round(resolution / 2),
+        words: [word],
+      });
+    }
+  }
+
+  const lines = [...spanLines, ...plainLines]
+    .filter((line) => line.words.length)
+    .sort((a, b) => a.start - b.start);
+  const events: ChartEvent[] = [];
+  for (const line of lines) {
+    const lastTick = Math.max(...line.words.map((word) => word.tick));
+    events.push({ id: uid("e"), tick: line.start, text: "phrase_start" });
+    for (const word of line.words) {
+      events.push({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` });
+    }
+    events.push({
+      id: uid("e"),
+      tick: Math.max(line.end, lastTick + 1),
+      text: "phrase_end",
+    });
+  }
+  return events;
+}
+
+function spreadTabChord(voices: Voice[], rawLanes: number[], maxLane: number): number[] {
   const ordered = voices
     .map((voice, index) => ({
       lane: rawLanes[index],
@@ -153,15 +258,19 @@ function spreadTabChord(voices: Voice[], rawLanes: number[]): number[] {
     spread.push(lane);
     previous = lane;
   }
-  const overflow = (spread[spread.length - 1] ?? 0) - 4;
+  const overflow = (spread[spread.length - 1] ?? 0) - maxLane;
   return spread.map((lane) =>
-    Math.min(4, Math.max(0, overflow > 0 ? lane - overflow : lane)),
+    Math.min(maxLane, Math.max(0, overflow > 0 ? lane - overflow : lane)),
   );
 }
 
 export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoChartResult {
   const resolution = options.resolution;
   const scale = resolution / file.ppq;
+  const instrument: InstrumentId = options.instrument ?? "guitar";
+  const isVocals = instrument === "vocals";
+  const isDrums = instrument === "drums";
+  const isGhl = instrument.startsWith("ghl");
 
   const bpms: BpmPoint[] = [];
   if (options.useMidiTempo) {
@@ -190,26 +299,63 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   }
   timeSigs.sort((a, b) => a.tick - b.tick);
 
-  const candidates = file.tracks.filter((t) => t.notes.length > 0);
+  const lyricCount = (track: MidiTrack): number =>
+    track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length;
+
+  const candidates = file.tracks.filter((track) =>
+    isVocals ? track.notes.length > 0 || lyricCount(track) > 0 : track.notes.length > 0,
+  );
   if (!candidates.length) {
-    throw new Error("That MIDI file doesn't contain any notes.");
+    throw new Error(
+      isVocals
+        ? "That file doesn't contain any lyrics to convert to vocals."
+        : "That MIDI file doesn't contain any notes.",
+    );
   }
   const chosen =
     (options.trackIndex != null
-      ? candidates.find((t) => t.index === options.trackIndex)
+      ? candidates.find((track) => track.index === options.trackIndex)
       : undefined) ??
-    [...candidates].sort((a, b) => {
-      const aDrums = a.notes.every((n) => n.channel === 9) ? 1 : 0;
-      const bDrums = b.notes.every((n) => n.channel === 9) ? 1 : 0;
-      return aDrums - bDrums || b.notes.length - a.notes.length;
-    })[0];
+    (isVocals
+      ? [...candidates].sort((a, b) => lyricCount(b) - lyricCount(a))[0]
+      : [...candidates].sort((a, b) => {
+          const aDrums = a.notes.every((n) => n.channel === 9) ? 1 : 0;
+          const bDrums = b.notes.every((n) => n.channel === 9) ? 1 : 0;
+          return aDrums - bDrums || b.notes.length - a.notes.length;
+        })[0]);
 
-  const rawNotes = chosen.notes.filter((n) => n.channel !== 9 || chosen.notes.length === 0);
-  if (!rawNotes.length) {
-    throw new Error(
-      `"${chosen.name || `Track ${chosen.index + 1}`}" only has drum-channel notes. Pick a melodic track.`,
-    );
+  const trackName = chosen.name || `Track ${chosen.index + 1}`;
+
+  if (isVocals) {
+    const events = vocalEventsFromTrack(chosen, file.ppq, resolution);
+    if (!events.length) {
+      throw new Error(`"${trackName}" has no lyrics to convert to vocals.`);
+    }
+    const lyricEvents = events.filter((event) => event.text.startsWith("lyric ")).length;
+    return {
+      notes: [],
+      events,
+      bpms,
+      timeSigs,
+      stats: {
+        inputNotes: chosen.notes.length,
+        chartedNotes: 0,
+        chords: 0,
+        skippedFast: 0,
+        trackName,
+        mapping: "pitch",
+        openNotes: 0,
+        instrument,
+        lyricEvents,
+      },
+    };
   }
+
+  const rawNotes = chosen.notes;
+  if (!rawNotes.length) {
+    throw new Error(`"${trackName}" has no notes to chart.`);
+  }
+  const drumSource = isDrums && rawNotes.every((n) => n.channel === 9);
 
   const byTick = new Map<number, { voices: Voice[]; endTick: number; midiTick: number }>();
   for (const note of rawNotes) {
@@ -289,15 +435,18 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   const high = percentile(0.95);
   const spread = Math.max(1, high - low);
 
+  const laneOrder = isGhl ? [0, 1, 2, 3, 4, 8] : [0, 1, 2, 3, 4];
+  const maxLane = laneOrder.length - 1;
   const laneFor = (pitch: number): number => {
     const normalized = (pitch - low) / spread;
-    return Math.min(4, Math.max(0, Math.round(normalized * 4)));
+    return Math.min(maxLane, Math.max(0, Math.round(normalized * maxLane)));
   };
 
   const tabNotes = rawNotes.filter((note) => note.tab);
   const tabCoverage = rawNotes.length ? tabNotes.length / rawNotes.length : 0;
   const requestedMapping = options.laneMapping ?? (tabCoverage >= 0.8 ? "tab" : "pitch");
-  const mapping: LaneMapping = requestedMapping === "tab" && tabNotes.length ? "tab" : "pitch";
+  const mapping: LaneMapping =
+    !isDrums && requestedMapping === "tab" && tabNotes.length ? "tab" : "pitch";
 
   const stringOpenPitch = new Map<number, number>();
   for (const note of tabNotes) {
@@ -322,12 +471,12 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
         ? Math.min(1, Math.max(0, (tab.fret - fretLow) / (fretHigh - fretLow)))
         : 0.5;
     if (strings.length <= 1) {
-      return Math.min(4, Math.max(0, Math.round(fretPosition * 4)));
+      return Math.min(maxLane, Math.max(0, Math.round(fretPosition * maxLane)));
     }
     const rank = stringRank.get(tab.string) ?? 0;
     const stringPosition = rank / (strings.length - 1);
     const position = stringWeight * stringPosition + (1 - stringWeight) * fretPosition;
-    return Math.min(4, Math.max(0, Math.round(position * 4)));
+    return Math.min(maxLane, Math.max(0, Math.round(position * maxLane)));
   };
 
   const ignoreGapTicks = options.minNoteGapBeats * resolution;
@@ -346,6 +495,30 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
     const attack = ordered[i];
     const primaryVoice = attack.voices[Math.round((attack.voices.length - 1) / 2)];
     const primaryPitch = primaryVoice.pitch;
+
+    if (drumSource) {
+      const hits: DrumHit[] = [];
+      const seenTypes = new Set<number>();
+      for (const voice of attack.voices) {
+        const hit = drumHitForPitch(voice.pitch);
+        if (seenTypes.has(hit.type)) continue;
+        seenTypes.add(hit.type);
+        hits.push(hit);
+      }
+      hits.sort((a, b) => a.type - b.type);
+      const kept = hits.slice(0, maxChord);
+      if (kept.length > 1) chordCount += 1;
+      for (const hit of kept) {
+        const note: Note = { id: uid(), tick: attack.tick, type: hit.type, length: 0 };
+        if (hit.type >= 2) note.cymbal = hit.cymbal === true;
+        if (hit.doubleKick) note.doubleKick = true;
+        notes.push(note);
+      }
+      prevPitch = primaryPitch;
+      prevTick = attack.tick;
+      continue;
+    }
+
     const ascending = primaryPitch > prevPitch;
     const descending = primaryPitch < prevPitch;
 
@@ -354,15 +527,15 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
       const tabLanes = attack.voices.map((voice) =>
         voice.tab ? laneForTab(voice.tab) : laneFor(voice.pitch),
       );
-      lanes = attack.voices.length > 1 ? spreadTabChord(attack.voices, tabLanes) : tabLanes;
+      lanes = attack.voices.length > 1 ? spreadTabChord(attack.voices, tabLanes, maxLane) : tabLanes;
       if (
         lanes.length === 1 &&
         lanes[0] === prevLane &&
         attack.tick - prevTick < ignoreGapTicks
       ) {
-        if (ascending) lanes[0] = Math.min(4, lanes[0] + 1);
+        if (ascending) lanes[0] = Math.min(maxLane, lanes[0] + 1);
         else if (descending) lanes[0] = Math.max(0, lanes[0] - 1);
-        else lanes[0] = lanes[0] === 4 ? 3 : lanes[0] + 1;
+        else lanes[0] = lanes[0] === maxLane ? maxLane - 1 : lanes[0] + 1;
       }
     } else {
       for (const voice of attack.voices) {
@@ -375,9 +548,9 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
           attack.voices.length === 1 &&
           attack.tick - prevTick < ignoreGapTicks
         ) {
-          if (ascending) lane = Math.min(4, lane + 1);
+          if (ascending) lane = Math.min(maxLane, lane + 1);
           else if (descending) lane = Math.max(0, lane - 1);
-          else lane = lane === 4 ? 3 : lane + 1;
+          else lane = lane === maxLane ? maxLane - 1 : lane + 1;
         }
         lanes.push(lane);
       }
@@ -401,14 +574,27 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
 
     const nextTick = ordered[i + 1]?.tick ?? Number.POSITIVE_INFINITY;
     let length = 0;
-    if (attack.durationTicks >= sustainMinTicks) {
+    if (!isDrums && attack.durationTicks >= sustainMinTicks) {
       length = Math.round(attack.durationTicks - sustainGapTicks);
       length = Math.min(length, nextTick - attack.tick - 1);
       length = Math.max(0, length);
     }
 
     for (const lane of lanes) {
-      notes.push({ id: uid(), tick: attack.tick, type: lane, length });
+      if (isDrums) {
+        if (lane === 7) continue;
+        const hit = MELODIC_DRUM_LANES[lane] ?? MELODIC_DRUM_LANES[2];
+        const note: Note = { id: uid(), tick: attack.tick, type: hit.type, length: 0 };
+        if (hit.type >= 2) note.cymbal = hit.cymbal === true;
+        notes.push(note);
+        continue;
+      }
+      notes.push({
+        id: uid(),
+        tick: attack.tick,
+        type: lane === 7 ? 7 : laneOrder[lane] ?? lane,
+        length,
+      });
     }
 
     prevLane = lanes[lanes.length - 1] === 7 ? 2 : lanes[lanes.length - 1] ?? prevLane;
@@ -417,13 +603,14 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   }
 
   const timing = new Timing(resolution, bpms, timeSigs);
-  const finalNotes = simplifyNotes(notes, options.target, {
+  const finalNotes = simplifyNotesFor(instrument, notes, options.target, {
     resolution,
     bpmAtTick: (tick) => timing.bpmAtTick(tick),
   });
 
   return {
     notes: finalNotes,
+    events: [],
     bpms,
     timeSigs,
     stats: {
@@ -431,9 +618,11 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
       chartedNotes: finalNotes.length,
       chords: chordCount,
       skippedFast,
-      trackName: chosen.name || `Track ${chosen.index + 1}`,
+      trackName,
       mapping,
       openNotes,
+      instrument,
+      lyricEvents: 0,
     },
   };
 }

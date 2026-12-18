@@ -70,14 +70,15 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   artist. The audio in these packages is per-instrument MOGG stems, which a browser audio graph
   cannot mix, so load the song's mp3/ogg next to it.
 - **Guitar Pro and MusicXML** (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`, `.musicxml`, `.xml`,
-  `.mxl`) are read with alphaTab; each melodic track is auto-charted into a draft, with the
-  score's tempo map, time signatures, sections and lyrics carried over.
+  `.mxl`) are read with alphaTab; every track is auto-charted into its instrument (five-fret,
+  six-fret GHL, drums, or vocal lyrics), with the score's tempo map, time signatures, sections
+  and lyrics carried over.
 - Drop the tab **inside its song folder** and the audio and `song.ini` next to it are imported
   too — the tab file alone is only half a song.
 - Pro-drum accents and ghosts are read from `N 34–37` / `N 40–43` and from MIDI velocity
   (127/1 with `ENABLE_CHART_DYNAMICS`), edited with the Accent/Ghost buttons and written back.
-- Harmony vocals, real-guitar tracks and drum notation inside Guitar Pro scores are reported in
-  the import summary instead of being silently rewritten.
+- Harmony vocals and real-guitar tracks are reported in the import summary instead of being
+  silently rewritten.
 
 **Edit**
 - One timeline canvas: waveform, bar/beat grid, snap subdivisions, note lanes, star power
@@ -92,11 +93,14 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
 - Undo/redo, snap 1/4–1/64 including triplets, zoom, playback rate, autosave.
 
 **Auto-chart from MIDI**
-Takes a melodic MIDI track — or a Guitar Pro / MusicXML score (`.gp3`, `.gp4`, `.gp5`, `.gpx`,
-`.gp`, `.gpdp`, `.musicxml`, `.xml`, `.mxl`), which is read into the same MIDI model — and
-produces playable 5-fret notes: density cap, chord cap, pitch → lane mapping with consistent
-hand motion, repeat-fret avoidance, sustains from note lengths. A draft to playtest, not a
-finished chart.
+Takes a MIDI track — or a Guitar Pro / MusicXML score (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`,
+`.gpdp`, `.musicxml`, `.xml`, `.mxl`), which is read into the same MIDI model — and converts it
+into any instrument: five-fret (Lead, Bass, Rhythm, Keys), six-fret GHL, drums, or Vocals.
+Notes get a density cap, chord cap, pitch → lane mapping with consistent hand motion,
+repeat-fret avoidance and sustains from note lengths. Percussion tracks map General MIDI drum
+notes to kick, snare, hi-hat, tom and crash lanes with cymbal flags; any track can be sent to
+drums by pitch. Tracks with lyrics can become Vocals: words turn into timed lyric events with
+phrase markers. A draft to playtest, not a finished chart.
 
 **Lower difficulties**
 "Reduce Expert →" builds a lower 5-fret difficulty using the documented conventions: lane caps
@@ -160,8 +164,7 @@ Not implemented: **PS3 `.pkg`** and **encrypted `.con` payloads**. A `.pkg` wrap
 EDAT, encrypted with a per-song key that only the console holds, so the chart cannot be recovered
 offline. Plain STFS packages (the usual Rock Band Network download, sometimes saved without an
 extension) are read directly; if a package is encrypted or non-standard CHRT says so and asks for
-an unpacked folder instead. Harmony vocals (HARM1–3) are dropped with a warning, and drum notation
-inside Guitar Pro scores is not converted.
+an unpacked folder instead. Harmony vocals (HARM1–3) are dropped with a warning.
 
 Third-party: Guitar Pro and MusicXML parsing is done by [alphaTab](https://alphatab.net), used
 unmodified under the MPL-2.0. Online lookup uses the public iTunes Search, MusicBrainz and LRCLIB

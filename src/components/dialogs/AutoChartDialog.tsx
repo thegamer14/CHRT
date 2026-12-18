@@ -8,14 +8,22 @@ import {
 } from "../../core/autochart";
 import { parseMidi, type MidiFile } from "../../core/midi";
 import { isScoreFile, readScoreFile } from "../../core/scoreImport";
-import { simplifyNotes } from "../../core/simplify";
+import { simplifyNotesFor } from "../../core/simplify";
 import { Timing } from "../../core/timing";
-import type { BpmPoint, Difficulty, InstrumentId, Note, TimeSigPoint } from "../../core/types";
-import { INSTRUMENTS } from "../../core/types";
+import type {
+  BpmPoint,
+  ChartEvent,
+  Difficulty,
+  InstrumentId,
+  Note,
+  TimeSigPoint,
+} from "../../core/types";
+import { INSTRUMENTS, INSTRUMENT_ORDER } from "../../core/types";
 import { Button, Field, Modal, Toggle } from "../ui";
 
 export interface AutoChartPayload {
   notes: Note[];
+  events: ChartEvent[];
   difficulties: Record<Difficulty, Note[]>;
   bpms: BpmPoint[];
   timeSigs: TimeSigPoint[];
@@ -25,8 +33,6 @@ export interface AutoChartPayload {
   replace: boolean;
   trackName: string;
 }
-
-const GUITAR_INSTRUMENTS: InstrumentId[] = ["guitar", "bass", "rhythm", "keys"];
 
 function pickDefaultTrack(tracks: MidiTrackInfo[]): number | null {
   if (!tracks.length) return null;
@@ -51,7 +57,7 @@ export function AutoChartDialog({
   const [tracks, setTracks] = useState<MidiTrackInfo[]>([]);
   const [trackIndex, setTrackIndex] = useState<number | null>(null);
   const [instrument, setInstrument] = useState<InstrumentId>(
-    GUITAR_INSTRUMENTS.includes(defaultInstrument) ? defaultInstrument : "guitar",
+    INSTRUMENT_ORDER.includes(defaultInstrument) ? defaultInstrument : "guitar",
   );
   const [sourceKind, setSourceKind] = useState<"midi" | "score">("midi");
   const [maxSimultaneous, setMaxSimultaneous] = useState(3);
@@ -101,6 +107,7 @@ export function AutoChartDialog({
           name: track.name,
           noteCount: track.notes,
           isDrumChannel: track.isPercussion,
+          lyricCount: track.lyricCount,
         }));
         setTracks(info);
         setTrackIndex(pickDefaultTrack(info));
@@ -139,6 +146,7 @@ export function AutoChartDialog({
         quantizeDenominator: quantize,
         useMidiTempo,
         laneMapping: sourceKind === "score" ? "tab" : "pitch",
+        instrument,
       });
       const timing = new Timing(resolution, charted.bpms, charted.timeSigs);
       const context = {
@@ -147,9 +155,9 @@ export function AutoChartDialog({
       };
       setDifficulties({
         Expert: charted.notes,
-        Hard: simplifyNotes(charted.notes, "Hard", context),
-        Medium: simplifyNotes(charted.notes, "Medium", context),
-        Easy: simplifyNotes(charted.notes, "Easy", context),
+        Hard: simplifyNotesFor(instrument, charted.notes, "Hard", context),
+        Medium: simplifyNotesFor(instrument, charted.notes, "Medium", context),
+        Easy: simplifyNotesFor(instrument, charted.notes, "Easy", context),
       });
       setResult(charted);
     } catch (cause) {
@@ -163,6 +171,7 @@ export function AutoChartDialog({
     if (!result || !difficulties) return;
     onApply({
       notes: result.notes,
+      events: result.events,
       difficulties,
       bpms: result.bpms,
       timeSigs: result.timeSigs,
@@ -178,14 +187,16 @@ export function AutoChartDialog({
   return (
     <Modal
       title="Auto-chart from MIDI"
-      subtitle="Turn a melodic MIDI, Guitar Pro or MusicXML track into playable frets, then clean it up by hand."
+      subtitle="Turn a MIDI, Guitar Pro or MusicXML track into playable frets, GHL lanes, drums or vocal lyrics, then clean it up by hand."
       onClose={onClose}
       wide
       footer={
         <>
           <span className="footer-note">
             {result
-              ? `${result.stats.chartedNotes} Expert notes ready`
+              ? result.stats.instrument === "vocals"
+                ? `${result.stats.lyricEvents} lyric events ready`
+                : `${result.stats.chartedNotes} Expert notes ready`
               : "Generate a preview first"}
           </span>
           <div className="footer-actions">
@@ -225,7 +236,7 @@ export function AutoChartDialog({
               </div>
             )}
             {tracks.length > 0 && (
-              <Field label="Source track" hint="Percussion and noise tracks are listed too, but melodic tracks chart best.">
+              <Field label="Source track" hint="Any track can be charted to any instrument. Percussion tracks map to drum lanes and tracks with lyrics can become Vocals.">
                 <select
                   className="input"
                   value={trackIndex ?? ""}
@@ -252,7 +263,7 @@ export function AutoChartDialog({
                 value={instrument}
                 onChange={(event) => setInstrument(event.target.value as InstrumentId)}
               >
-                {GUITAR_INSTRUMENTS.map((id) => (
+                {INSTRUMENT_ORDER.map((id) => (
                   <option key={id} value={id}>
                     {INSTRUMENTS[id].name}
                   </option>
@@ -260,8 +271,9 @@ export function AutoChartDialog({
               </select>
             </Field>
             <p className="panel-note">
-              All four difficulties are written: Expert exactly as charted, then Hard, Medium
-              and Easy reduced with the documented rules (thinning, chord limits, lane caps).
+              {instrument === "vocals"
+                ? "Vocals use the track's lyrics: they become phrase markers and timed lyric words instead of notes."
+                : "All four difficulties are written: Expert exactly as charted, then Hard, Medium and Easy reduced with the documented rules (thinning, chord limits, lane caps)."}
             </p>
           </div>
 
@@ -370,8 +382,12 @@ export function AutoChartDialog({
               <div className="result-card">
                 <div className="result-grid">
                   <div>
-                    <dt>Notes</dt>
-                    <dd>{result.stats.chartedNotes}</dd>
+                    <dt>{result.stats.instrument === "vocals" ? "Lyrics" : "Notes"}</dt>
+                    <dd>
+                      {result.stats.instrument === "vocals"
+                        ? result.stats.lyricEvents
+                        : result.stats.chartedNotes}
+                    </dd>
                   </div>
                   <div>
                     <dt>Chords</dt>
@@ -386,7 +402,7 @@ export function AutoChartDialog({
                     <dd className="small">{result.stats.trackName}</dd>
                   </div>
                 </div>
-                {difficulties && (
+                {difficulties && result.stats.instrument !== "vocals" && (
                   <p className="panel-note">
                     Hard {difficulties.Hard.length} · Medium {difficulties.Medium.length} · Easy{" "}
                     {difficulties.Easy.length} notes

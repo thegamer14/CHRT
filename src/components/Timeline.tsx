@@ -4,9 +4,33 @@ import { pickPeakLevel } from "../audio/engine";
 import { formatBpm, snapTick, type Timing } from "../core/timing";
 import { findPlacementTick } from "../core/placement";
 import type { Chart, InstrumentDef, Note, Track } from "../core/types";
-import { isHarmonyInstrument } from "../core/types";
+import {
+  VOCAL_MAX_PITCH,
+  VOCAL_MIN_PITCH,
+  isBlackKey,
+  isHarmonyInstrument,
+  isVocalPartInstrument,
+  pitchLabel,
+  proKeysSection,
+} from "../core/types";
 import { displayLyricLine, lyricLines, lyricLinesFromEvents } from "../core/lyrics";
-import { buildRows, timelineHeight, TOP_BAND_H, WAVE_H, RULER_H, SECTION_H, PHRASE_H, type RowInfo } from "./timelineLayout";
+import {
+  buildRows,
+  timelineHeight,
+  TOP_BAND_H,
+  WAVE_H,
+  RULER_H,
+  SECTION_H,
+  PHRASE_H,
+  LYRICS_H,
+  PIANO_H,
+  VOCAL_PIANO_TOP,
+  VOCAL_PIANO_STEP,
+  vocalPitchAtY,
+  vocalPitchCenter,
+  vocalPitchType,
+  type RowInfo,
+} from "./timelineLayout";
 
 export interface ViewWindow {
   startTime: number;
@@ -51,6 +75,7 @@ type DragState =
       origin: Map<string, { tick: number; type: number }>;
       grabTick: number;
       grabRow: number;
+      grabPitch?: number;
       primaryId: string;
       snapshot: boolean;
       moved: boolean;
@@ -118,28 +143,55 @@ export function TimelineLabels({ instrument }: { instrument: InstrumentDef }) {
         <div className="lane-gutter-top" style={{ height: TOP_BAND_H }}>
           <span className="gutter-track">{instrument.short}</span>
         </div>
-        <div className="lane-label lane-label-lyrics">
+        <div className="lane-label lane-label-lyrics" style={{ height: LYRICS_H }}>
           <span className="lane-dot" style={{ background: "#c084fc" }} />
           <span>Lyrics</span>
+        </div>
+        <div className="lane-label lane-label-piano" style={{ height: PIANO_H }}>
+          <span className="lane-dot" style={{ background: "#c084fc" }} />
+          <span>Piano</span>
         </div>
       </div>
     );
   }
+  const proKeys = instrument.id === "proKeys";
   return (
     <div className="lane-gutter" aria-hidden="true">
       <div className="lane-gutter-top" style={{ height: TOP_BAND_H }}>
         <span className="gutter-track">{instrument.short}</span>
       </div>
-      {rows.map((row) => (
-        <div
-          key={`${row.type}-${row.label}`}
-          className={`lane-label ${row.laneIndex == null ? "lane-label-open" : ""}`}
-          style={{ height: row.height }}
-        >
-          <span className="lane-dot" style={{ background: row.color }} />
-          <span>{row.label}</span>
-        </div>
-      ))}
+      {rows.map((row) =>
+        proKeys ? (
+          <div
+            key={`${row.type}-${row.label}`}
+            className={`lane-label lane-key ${isBlackKey(row.type) ? "lane-key-black" : "lane-key-white"}`}
+            style={{ height: row.height }}
+            title={`${row.label} · ${proKeysSection(row.type).name}`}
+          >
+            {isBlackKey(row.type) ? (
+              <span className="lane-key-cap" style={{ background: row.color }}>
+                {row.label}
+              </span>
+            ) : (
+              <span
+                className="lane-key-white-body"
+                style={{ background: row.color, boxShadow: "inset -1px 0 0 rgba(0,0,0,0.45)" }}
+              >
+                {row.label}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div
+            key={`${row.type}-${row.label}`}
+            className={`lane-label ${row.laneIndex == null ? "lane-label-open" : ""}`}
+            style={{ height: row.height }}
+          >
+            <span className="lane-dot" style={{ background: row.color }} />
+            <span>{row.label}</span>
+          </div>
+        ),
+      )}
     </div>
   );
 }
@@ -252,7 +304,34 @@ export function Timeline(props: TimelineProps) {
 
   const hitTest = (x: number, y: number) => {
     const p = propsRef.current;
-    if (!p.instrument.hasNotes) return null;
+    if (!p.instrument.hasNotes) {
+      const pitch = vocalPitchAtY(y);
+      if (pitch == null) return null;
+      const notes = p.track.notes;
+      const startTick = p.timing.tickAtSeconds(p.view.startTime) - 1;
+      const endTick = p.timing.tickAtSeconds(
+        p.view.startTime + (canvasRef.current?.clientWidth ?? 800) / p.view.pxPerSecond,
+      ) + 1;
+      const reach = Math.max(5, VOCAL_PIANO_STEP * 0.85);
+      for (let i = lowerBound(notes, endTick) - 1; i >= 0; i--) {
+        const note = notes[i];
+        if (!note) break;
+        if (note.tick < startTick - 4) break;
+        const notePitch = VOCAL_MIN_PITCH + Math.round(note.type);
+        if (notePitch < VOCAL_MIN_PITCH || notePitch > VOCAL_MAX_PITCH) continue;
+        if (Math.abs(vocalPitchCenter(notePitch) - y) > reach) continue;
+        const x1 = timeToX(p, p.timing.secondsAtTick(note.tick));
+        const x2 =
+          note.length > 0
+            ? timeToX(p, p.timing.secondsAtTick(note.tick + note.length))
+            : x1 + 7;
+        if (x >= x1 - 3 && x <= x2 + 3) {
+          const resizeZone = note.length > 0 ? x > x2 - 7 : x > x1 + 4;
+          return { note, resizeZone };
+        }
+      }
+      return null;
+    }
     const row = rowAtY(y);
     if (!row) return null;
     const notes = p.track.notes;
@@ -311,7 +390,9 @@ export function Timeline(props: TimelineProps) {
       return;
     }
 
-    if (!p.instrument.hasNotes) {
+    const vocal = !p.instrument.hasNotes;
+    const pitch = vocal ? vocalPitchAtY(y) : null;
+    if (vocal && pitch == null) {
       dragRef.current = { kind: "scrub" };
       p.actions.seek(Math.max(0, xToTick(x)));
       invalidate();
@@ -346,6 +427,7 @@ export function Timeline(props: TimelineProps) {
           origin,
           grabTick: snappedTickAt(x),
           grabRow: rowIndexAtY(y) ?? 0,
+          grabPitch: pitch ?? undefined,
           primaryId: hit.note.id,
           snapshot: false,
           moved: false,
@@ -355,18 +437,28 @@ export function Timeline(props: TimelineProps) {
       return;
     }
 
-    const row = rowAtY(y);
-    if (!row) return;
-    const tick = findPlacementTick(xToTick(x), p.chart.resolution, p.snap, p.track.notes, row.type);
+    let type: number;
+    let grabRow: number;
+    if (vocal) {
+      type = vocalPitchType(pitch as number);
+      grabRow = 0;
+    } else {
+      const row = rowAtY(y);
+      if (!row) return;
+      type = row.type;
+      grabRow = rowIndexAtY(y) ?? 0;
+    }
+    const tick = findPlacementTick(xToTick(x), p.chart.resolution, p.snap, p.track.notes, type);
     if (tick == null) return;
     p.actions.beginEdit();
-    const id = p.actions.addNote(tick, row.type);
+    const id = p.actions.addNote(tick, type);
     p.actions.select([id]);
     dragRef.current = {
       kind: "move",
-      origin: new Map([[id, { tick, type: row.type }]]),
+      origin: new Map([[id, { tick, type }]]),
       grabTick: tick,
-      grabRow: rowIndexAtY(y) ?? 0,
+      grabRow,
+      grabPitch: pitch ?? undefined,
       primaryId: id,
       snapshot: true,
       moved: false,
@@ -384,13 +476,14 @@ export function Timeline(props: TimelineProps) {
     if (!drag) {
       const hit = hitTest(x, y);
       const row = rowAtY(y);
+      const piano = !p.instrument.hasNotes && vocalPitchAtY(y) != null;
       const canvas = canvasRef.current;
       if (canvas) {
         canvas.style.cursor = hit
           ? hit.resizeZone
             ? "ew-resize"
             : "grab"
-          : row
+          : row || piano
             ? "crosshair"
             : "default";
       }
@@ -422,18 +515,30 @@ export function Timeline(props: TimelineProps) {
 
     if (drag.kind === "move") {
       const rows = rowsRef.current;
+      const vocal = !p.instrument.hasNotes;
       const targetTick = snappedTickAt(x);
       const deltaTick = targetTick - drag.grabTick;
-      const rowIndex = rowIndexAtY(y);
+      const pitch = vocal ? vocalPitchAtY(y) : null;
+      const rowIndex = vocal ? null : rowIndexAtY(y);
       const deltaRow = rowIndex == null ? 0 : rowIndex - drag.grabRow;
+      const deltaPitch =
+        vocal && pitch != null && drag.grabPitch != null ? pitch - drag.grabPitch : 0;
       if (!drag.snapshot) {
         p.actions.beginEdit();
         drag.snapshot = true;
       }
       for (const [id, origin] of drag.origin) {
-        const originRow = rows.findIndex((row) => row.type === origin.type);
-        const nextRow = Math.min(rows.length - 1, Math.max(0, originRow + deltaRow));
-        p.actions.moveNote(id, Math.max(0, origin.tick + deltaTick), rows[nextRow].type);
+        if (vocal) {
+          const nextType = Math.min(
+            VOCAL_MAX_PITCH - VOCAL_MIN_PITCH,
+            Math.max(0, origin.type + deltaPitch),
+          );
+          p.actions.moveNote(id, Math.max(0, origin.tick + deltaTick), nextType);
+        } else {
+          const originRow = rows.findIndex((row) => row.type === origin.type);
+          const nextRow = Math.min(rows.length - 1, Math.max(0, originRow + deltaRow));
+          p.actions.moveNote(id, Math.max(0, origin.tick + deltaTick), rows[nextRow].type);
+        }
       }
       drag.moved = true;
       invalidate();
@@ -586,8 +691,13 @@ function drawTimeline(
   ctx.beginPath();
   ctx.rect(0, TOP_BAND_H, width, height - TOP_BAND_H);
   ctx.clip();
+  const proKeys = p.instrument.id === "proKeys";
   for (const row of rows) {
-    ctx.fillStyle = rows.indexOf(row) % 2 === 0 ? COLORS.laneStripe : "transparent";
+    ctx.fillStyle = proKeys
+      ? hexToRgba(row.color, isBlackKey(row.type) ? 0.07 : 0.11)
+      : rows.indexOf(row) % 2 === 0
+        ? COLORS.laneStripe
+        : "transparent";
     ctx.fillRect(0, row.top, width, row.height);
     ctx.strokeStyle = COLORS.laneLine;
     ctx.lineWidth = 1;
@@ -870,22 +980,42 @@ function drawTimeline(
   ctx.restore();
 
   if (!p.instrument.hasNotes) {
-    drawLyricsBand(ctx, p, width, height, timing, timeToX, playheadSeconds);
+    drawLyricsBand(ctx, p, width, timing, timeToX, playheadSeconds);
+    drawVocalPiano(ctx, p, width, timing, timeToX, startTick, endTick);
   }
 
   if (hover && !p.engine.playing) {
-    const row = rows.find((candidate) => hover.y >= candidate.top && hover.y < candidate.top + candidate.height);
-    if (row) {
-      const tick = snapTick(Math.max(0, timing.tickAtSeconds(startTime + hover.x / pxPerSecond)), timing.resolution, p.snap);
-      const exists = p.track.notes.some((note) => note.tick === tick && note.type === row.type);
-      if (!exists) {
-        const x = timeToX(timing.secondsAtTick(tick));
-        ctx.fillStyle = hexToRgba(row.color, 0.32);
-        roundRect(ctx, x, row.top + 4, 9, row.height - 9, 3);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.22)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
+    if (!p.instrument.hasNotes) {
+      const pitch = vocalPitchAtY(hover.y);
+      if (pitch != null) {
+        const tick = snapTick(Math.max(0, timing.tickAtSeconds(startTime + hover.x / pxPerSecond)), timing.resolution, p.snap);
+        const type = vocalPitchType(pitch);
+        const exists = p.track.notes.some((note) => note.tick === tick && note.type === type);
+        if (!exists) {
+          const x = timeToX(timing.secondsAtTick(tick));
+          const cy = vocalPitchCenter(pitch);
+          ctx.fillStyle = hexToRgba("#c084fc", 0.32);
+          roundRect(ctx, x, cy - 2.5, 7, 5, 2.5);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.22)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+    } else {
+      const row = rows.find((candidate) => hover.y >= candidate.top && hover.y < candidate.top + candidate.height);
+      if (row) {
+        const tick = snapTick(Math.max(0, timing.tickAtSeconds(startTime + hover.x / pxPerSecond)), timing.resolution, p.snap);
+        const exists = p.track.notes.some((note) => note.tick === tick && note.type === row.type);
+        if (!exists) {
+          const x = timeToX(timing.secondsAtTick(tick));
+          ctx.fillStyle = hexToRgba(row.color, 0.32);
+          roundRect(ctx, x, row.top + 4, 9, row.height - 9, 3);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.22)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
       }
     }
   }
@@ -924,7 +1054,6 @@ function drawLyricsBand(
   ctx: CanvasRenderingContext2D,
   p: TimelineProps,
   width: number,
-  height: number,
   timing: Timing,
   timeToX: (seconds: number) => number,
   playheadSeconds: number,
@@ -932,11 +1061,11 @@ function drawLyricsBand(
   const top = TOP_BAND_H;
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, top, width, height - top);
+  ctx.rect(0, top, width, LYRICS_H);
   ctx.clip();
 
   ctx.fillStyle = "rgba(255,255,255,0.012)";
-  ctx.fillRect(0, top, width, height - top);
+  ctx.fillRect(0, top, width, LYRICS_H);
 
   const lines = isHarmonyInstrument(p.instrument.id)
     ? lyricLinesFromEvents(p.track.events)
@@ -963,7 +1092,7 @@ function drawLyricsBand(
     rowRight[row] = Math.max(rowRight[row], x2);
 
     const y = top + 10 + row * rowHeight;
-    if (y + rowHeight > height - 6) continue;
+    if (y + rowHeight > top + LYRICS_H - 6) continue;
 
     const active = playheadTick >= line.startTick && playheadTick < line.endTick;
     const boxWidth = Math.max(46, (x2 > x ? x2 : x + 46) - x);
@@ -1005,4 +1134,83 @@ function drawLyricsBand(
 
   ctx.restore();
   ctx.textBaseline = "alphabetic";
+}
+
+function drawVocalPiano(
+  ctx: CanvasRenderingContext2D,
+  p: TimelineProps,
+  width: number,
+  timing: Timing,
+  timeToX: (seconds: number) => number,
+  startTick: number,
+  endTick: number,
+) {
+  if (!isVocalPartInstrument(p.instrument.id)) return;
+  const top = VOCAL_PIANO_TOP;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, width, PIANO_H);
+  ctx.clip();
+
+  ctx.fillStyle = "rgba(192,132,252,0.03)";
+  ctx.fillRect(0, top, width, PIANO_H);
+
+  for (let pitch = VOCAL_MIN_PITCH; pitch <= VOCAL_MAX_PITCH; pitch++) {
+    const bandTop = vocalPitchCenter(pitch) - VOCAL_PIANO_STEP / 2;
+    if (isBlackKey(pitch)) {
+      ctx.fillStyle = "rgba(0,0,0,0.3)";
+      ctx.fillRect(0, bandTop, width, VOCAL_PIANO_STEP);
+    }
+    if (pitch % 12 === 0) {
+      ctx.strokeStyle = "rgba(255,255,255,0.1)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(bandTop) + 0.5);
+      ctx.lineTo(width, Math.round(bandTop) + 0.5);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = COLORS.laneLine;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, top + 0.5);
+  ctx.lineTo(width, top + 0.5);
+  ctx.moveTo(0, top + PIANO_H - 0.5);
+  ctx.lineTo(width, top + PIANO_H - 0.5);
+  ctx.stroke();
+
+  ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.fillStyle = "rgba(192,132,252,0.6)";
+  ctx.textBaseline = "middle";
+  for (let pitch = VOCAL_MIN_PITCH; pitch <= VOCAL_MAX_PITCH; pitch++) {
+    if (pitch % 12 !== 0) continue;
+    ctx.fillText(pitchLabel(pitch), 6, vocalPitchCenter(pitch));
+  }
+  ctx.textBaseline = "alphabetic";
+
+  const selected = new Set(p.selection);
+  const startIndex = lowerBound(p.track.notes, Math.max(0, startTick - 8));
+  for (let i = startIndex; i < p.track.notes.length; i++) {
+    const note = p.track.notes[i];
+    if (note.tick > endTick + 8) break;
+    const pitch = VOCAL_MIN_PITCH + Math.round(note.type);
+    if (pitch < VOCAL_MIN_PITCH || pitch > VOCAL_MAX_PITCH) continue;
+    const x1 = timeToX(timing.secondsAtTick(note.tick));
+    const x2 =
+      note.length > 0 ? timeToX(timing.secondsAtTick(note.tick + note.length)) : x1;
+    const noteWidth = Math.max(7, x2 - x1);
+    if (x1 > width + 4 || x1 + noteWidth < -4) continue;
+    const cy = vocalPitchCenter(pitch);
+    const noteHeight = 5;
+    ctx.fillStyle = "#c084fc";
+    roundRect(ctx, x1, cy - noteHeight / 2, noteWidth, noteHeight, 2.5);
+    ctx.fill();
+    if (selected.has(note.id)) {
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, x1 - 1, cy - noteHeight / 2 - 1, noteWidth + 2, noteHeight + 2, 3);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }

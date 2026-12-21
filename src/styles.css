@@ -672,6 +672,36 @@ code {
   opacity: 0.85;
 }
 
+.lane-key {
+  padding-left: 0;
+  gap: 0;
+  border-top-color: rgba(0, 0, 0, 0.55);
+  font-weight: 600;
+}
+
+.lane-key-white > .lane-key-white-body {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding-left: 9px;
+  color: #0d0d16;
+}
+
+.lane-key-black {
+  justify-content: flex-end;
+  background: #0b0b11;
+}
+
+.lane-key-black > .lane-key-cap {
+  display: flex;
+  align-items: center;
+  width: 62%;
+  height: 100%;
+  padding-left: 6px;
+  color: #f1f1fb;
+}
+
 .canvas-wrap {
   flex: 1;
   min-width: 0;
@@ -1702,6 +1732,14 @@ kbd {
   height: 168px;
   background: linear-gradient(180deg, rgba(168, 85, 247, 0.06), transparent 60%);
   color: #a78bfa;
+}
+
+.lane-label-piano {
+  align-items: flex-start;
+  padding-top: 8px;
+  height: 208px;
+  background: linear-gradient(180deg, rgba(192, 132, 252, 0.08), transparent 60%);
+  color: #c084fc;
 }
 
 .midi-track-list {

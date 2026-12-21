@@ -137,8 +137,8 @@ export function Sidebar(props: SidebarProps) {
           <h3 className="panel-title">{props.instrument === "vocals" ? "Vocals" : "Harmony"}</h3>
           <p className="panel-note">
             {props.instrument === "vocals"
-              ? "Lead lyrics are song-wide, so there are no difficulty tracks. Add lines in the Lyrics tab or import a .mid / TTML file. Vocal pitch notes are kept for the notes.mid export."
-              : "Harmony parts export to notes.mid as HARM1–HARM3 next to PART VOCALS. Lead lyrics live in the Lyrics tab; auto-chart a score or MIDI with backing vocals to create or refresh the harmonies."}
+              ? "Lead lyrics are song-wide, so there are no difficulty tracks. Add lines in the Lyrics tab or import a .mid / TTML file. Vocal pitch notes show in the Piano row under the lyrics and export in notes.mid."
+              : "Harmony parts export to notes.mid as HARM1–HARM3 next to PART VOCALS. Their pitch notes show in the Piano row. Lead lyrics live in the Lyrics tab; auto-chart a score or MIDI with backing vocals to create or refresh the harmonies."}
           </p>
         </section>
       )}
@@ -181,6 +181,10 @@ export function Sidebar(props: SidebarProps) {
           </dl>
         ) : (
           <dl className="stat-grid">
+            <div>
+              <dt>Notes</dt>
+              <dd>{props.track.notes.length}</dd>
+            </div>
             <div>
               <dt>Lines</dt>
               <dd>{lyrics.length}</dd>
@@ -257,7 +261,8 @@ export function Sidebar(props: SidebarProps) {
         <section className="panel">
           <h3 className="panel-title">Pro Keys</h3>
           <p className="panel-note">
-            25 keys from C2 to C4. Click lanes to drop notes; keys 1–6 place the lowest keys.
+            25 keys from C2 to C4, coloured in Rock Band's five keyboard sections (red, yellow,
+            blue, green, orange). Click lanes to drop notes; keys 1–6 place the lowest keys.
             Exports to notes.mid as PART REAL_KEYS_X/H/M/E with lane shifts on Expert and Hard.
           </p>
         </section>

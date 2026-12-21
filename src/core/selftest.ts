@@ -5,7 +5,30 @@ import { buildChartSynthEvents } from "../audio/synth";
 import { simplifyNotes, simplifyNotesFor } from "./simplify";
 import { Timing, snapTick } from "./timing";
 import { sanitizeChart } from "../io/project";
-import { createEmptyChart, ensureTrack, uid, type Difficulty, type Note } from "./types";
+import {
+  INSTRUMENTS,
+  VOCAL_MAX_PITCH,
+  VOCAL_MIN_PITCH,
+  createEmptyChart,
+  ensureTrack,
+  isBlackKey,
+  pitchLabel,
+  proKeysKeyColor,
+  proKeysSection,
+  uid,
+  type Difficulty,
+  type Note,
+} from "./types";
+import {
+  LYRICS_H,
+  PIANO_H,
+  TOP_BAND_H,
+  VOCAL_PIANO_TOP,
+  timelineHeight,
+  vocalPitchAtY,
+  vocalPitchCenter,
+  vocalPitchType,
+} from "../components/timelineLayout";
 import {
   displayLyricLine,
   lyricLines,
@@ -1396,6 +1419,50 @@ check(
     instrumentForName("Synth Pad") === "proKeys",
 );
 check("Rock Band keys stay five-lane", instrumentForName("PART KEYS") === "keys");
+check(
+  "Pro Keys keys use the Rock Band section colours",
+  INSTRUMENTS.proKeys.lanes.length === 25 &&
+    proKeysSection(0).name === "Red" &&
+    proKeysSection(4).name === "Red" &&
+    proKeysSection(5).name === "Yellow" &&
+    proKeysSection(11).name === "Yellow" &&
+    proKeysSection(12).name === "Blue" &&
+    proKeysSection(16).name === "Blue" &&
+    proKeysSection(17).name === "Green" &&
+    proKeysSection(23).name === "Green" &&
+    proKeysSection(24).name === "Orange" &&
+    INSTRUMENTS.proKeys.lanes[0].color === "#ff4d5a" &&
+    INSTRUMENTS.proKeys.lanes[5].color === "#ffd23f" &&
+    INSTRUMENTS.proKeys.lanes[12].color === "#3fa9ff" &&
+    INSTRUMENTS.proKeys.lanes[17].color === "#3ddc60" &&
+    INSTRUMENTS.proKeys.lanes[24].color === "#ff9330" &&
+    INSTRUMENTS.proKeys.lanes[1].color !== proKeysKeyColor(0) &&
+    isBlackKey(1) &&
+    !isBlackKey(0) &&
+    pitchLabel(60) === "C3" &&
+    INSTRUMENTS.proKeys.lanes[12].name === "C3" &&
+    INSTRUMENTS.proKeys.lanes[24].name === "C4",
+  INSTRUMENTS.proKeys.lanes,
+);
+check(
+  "vocal parts have a piano row below the lyrics",
+  timelineHeight(INSTRUMENTS.vocals) === TOP_BAND_H + LYRICS_H + PIANO_H &&
+    timelineHeight(INSTRUMENTS.vocals) === VOCAL_PIANO_TOP + PIANO_H &&
+    timelineHeight(INSTRUMENTS.harm2) === timelineHeight(INSTRUMENTS.vocals) &&
+    timelineHeight(INSTRUMENTS.guitar) === TOP_BAND_H + 5 * 26 + 18 &&
+    vocalPitchAtY(vocalPitchCenter(60)) === 60 &&
+    vocalPitchAtY(vocalPitchCenter(VOCAL_MIN_PITCH)) === VOCAL_MIN_PITCH &&
+    vocalPitchAtY(vocalPitchCenter(VOCAL_MAX_PITCH)) === VOCAL_MAX_PITCH &&
+    vocalPitchAtY(VOCAL_PIANO_TOP - 1) === null &&
+    vocalPitchAtY(VOCAL_PIANO_TOP + PIANO_H) === null &&
+    vocalPitchType(60) === 60 - VOCAL_MIN_PITCH &&
+    vocalPitchType(200) === VOCAL_MAX_PITCH - VOCAL_MIN_PITCH &&
+    vocalPitchType(0) === 0,
+  {
+    vocals: timelineHeight(INSTRUMENTS.vocals),
+    guitar: timelineHeight(INSTRUMENTS.guitar),
+  },
+);
 check(
   "harmony and backing names map to vocals",
   instrumentForName("HARM1") === "vocals" &&

@@ -90,7 +90,8 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
 
 **Edit**
 - One timeline canvas: waveform, bar/beat grid, snap subdivisions, note lanes, star power
-  strip, section markers, lyric lane, and a full-song overview map.
+  strip, section markers, lyric lane, a Piano pitch row for vocals and harmonies, and a
+  full-song overview map.
 - Click a lane to place a note, drag to move it, drag its right edge to size a sustain.
   Right-click deletes. Shift-click extends the selection.
 - Chords are notes on the same tick; the writer keeps tick order valid.
@@ -123,6 +124,11 @@ Pro Keys: Hard keeps all 25 keys with thinned 3-note chords; Medium and Easy fol
 
 **Pro Keys, vocal pitches and harmonies**
 The editor has a 25-lane Pro Keys instrument (C2–C4) and HARM1–HARM3 vocal parts under Vocals.
+The Pro Keys piano roll uses Rock Band's five keyboard colour sections — red on the lowest five
+keys (C2–E2), yellow on the next seven (F2–B2), blue on C3–E3, green on F3–B3 and orange on the
+top C4 — with darker sharps, and its lane gutter is a piano keyboard. Vocals and harmony parts
+get a Piano row under the lyrics that draws their pitch notes on a piano-roll pitch scale; click
+the row to add a note, drag to move it, drag its right edge to resize or right-click to delete.
 They export only in `notes.mid`: Pro Keys as `PART REAL_KEYS_X/H/M/E` (initial range marker on
 every difficulty, lane shifts on Expert/Hard when notes leave the 17-key window), vocals as
 `PART VOCALS` with pitch notes, lyrics and phrases, and harmonies as `HARM1`, `HARM2`, `HARM3`

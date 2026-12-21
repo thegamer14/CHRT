@@ -101,7 +101,9 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
           and PART VOCALS / HARM1–HARM3. Importing or auto-charting vocals keeps the pitches and
           lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3. Rock
           Band chart import reads PART REAL_KEYS_X/H/M/E as Pro Keys Expert/Hard/Medium/Easy and
-          reads their lane-shift markers as range shifts.
+          reads their lane-shift markers as range shifts. The Pro Keys roll uses Rock Band's
+          keyboard section colours (red, yellow, blue, green, orange) beside a piano keyboard,
+          and Vocals and Harmonies show their pitch notes in a Piano row under the lyrics.
         </p>
       </section>
 

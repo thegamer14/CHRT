@@ -58,10 +58,65 @@ const GHL_LANES: LaneDef[] = [
 
 const KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_KEY_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
+
+export const VOCAL_MIN_PITCH = 36;
+export const VOCAL_MAX_PITCH = 84;
+export const PRO_KEYS_MIN_PITCH = 48;
+export const PRO_KEYS_MAX_PITCH = 72;
+export const PRO_KEYS_MIN_KEY = 0;
+export const PRO_KEYS_MAX_KEY = 24;
+export const PRO_KEYS_LANE_SHIFTS = [0, 2, 4, 5, 7, 9];
+
+export interface ProKeysSection {
+  name: string;
+  start: number;
+  end: number;
+  color: string;
+}
+
+export const PRO_KEYS_SECTIONS: ProKeysSection[] = [
+  { name: "Red", start: 0, end: 4, color: "#ff4d5a" },
+  { name: "Yellow", start: 5, end: 11, color: "#ffd23f" },
+  { name: "Blue", start: 12, end: 16, color: "#3fa9ff" },
+  { name: "Green", start: 17, end: 23, color: "#3ddc60" },
+  { name: "Orange", start: 24, end: 24, color: "#ff9330" },
+];
+
+function shadeHex(hex: string, factor: number): string {
+  const value = hex.replace("#", "");
+  const channels = [0, 2, 4].map((offset) =>
+    Math.round(Number.parseInt(value.slice(offset, offset + 2), 16) * factor)
+      .toString(16)
+      .padStart(2, "0"),
+  );
+  return `#${channels.join("")}`;
+}
+
+export function isBlackKey(key: number): boolean {
+  return BLACK_KEY_PITCH_CLASSES.has(((key % 12) + 12) % 12);
+}
+
+export function proKeysSection(key: number): ProKeysSection {
+  const clamped = Math.min(PRO_KEYS_MAX_KEY, Math.max(PRO_KEYS_MIN_KEY, Math.round(key)));
+  return (
+    PRO_KEYS_SECTIONS.find((section) => clamped >= section.start && clamped <= section.end) ??
+    PRO_KEYS_SECTIONS[PRO_KEYS_SECTIONS.length - 1]
+  );
+}
+
+export function proKeysKeyColor(key: number): string {
+  const section = proKeysSection(key);
+  return isBlackKey(key) ? shadeHex(section.color, 0.62) : section.color;
+}
+
+export function pitchLabel(pitch: number): string {
+  return `${KEY_NAMES[((pitch % 12) + 12) % 12]}${2 + Math.floor((pitch - 48) / 12)}`;
+}
+
 const PRO_KEYS_LANES: LaneDef[] = Array.from({ length: 25 }, (_, index) => ({
   type: index,
-  name: `${KEY_NAMES[index % 12]}${2 + Math.floor(index / 12)}`,
-  color: BLACK_KEY_PITCH_CLASSES.has(index % 12) ? "#3f6ea8" : "#8fd3ff",
+  name: pitchLabel(PRO_KEYS_MIN_PITCH + index),
+  color: proKeysKeyColor(index),
 }));
 
 export const INSTRUMENTS: Record<InstrumentId, InstrumentDef> = {
@@ -239,14 +294,6 @@ export function isHarmonyInstrument(instrument: InstrumentId): boolean {
 export function isVocalPartInstrument(instrument: InstrumentId): boolean {
   return instrument === "vocals" || isHarmonyInstrument(instrument);
 }
-
-export const VOCAL_MIN_PITCH = 36;
-export const VOCAL_MAX_PITCH = 84;
-export const PRO_KEYS_MIN_PITCH = 48;
-export const PRO_KEYS_MAX_PITCH = 72;
-export const PRO_KEYS_MIN_KEY = 0;
-export const PRO_KEYS_MAX_KEY = 24;
-export const PRO_KEYS_LANE_SHIFTS = [0, 2, 4, 5, 7, 9];
 
 export const INSTRUMENT_GROUPS: { id: InstrumentGroup; label: string }[] = [
   { id: "guitar", label: "Guitar & Keys" },

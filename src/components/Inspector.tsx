@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatBpm, formatTime, type Timing } from "../core/timing";
 import type { Chart, Note, SongMeta, Track } from "../core/types";
+import { VOCAL_MIN_PITCH, isVocalPartInstrument, pitchLabel } from "../core/types";
 import { displayLyricLine, lyricLines, type LyricLine } from "../core/lyrics";
 import { Button } from "./ui";
 
@@ -499,46 +500,61 @@ export function Inspector(props: InspectorProps) {
               Selection <span className="count-pill">{props.selectedNotes.length}</span>
             </h4>
             <p className="panel-note mono">
-              {[...new Set(props.selectedNotes.map((note) => note.type))].sort().join(", ")} ·{" "}
+              {isVocalPartInstrument(props.track.instrument)
+                ? [
+                    ...new Set(
+                      props.selectedNotes.map((note) =>
+                        pitchLabel(VOCAL_MIN_PITCH + Math.round(note.type)),
+                      ),
+                    ),
+                  ]
+                    .sort()
+                    .join(", ")
+                : [...new Set(props.selectedNotes.map((note) => note.type))].sort().join(", ")}{" "}
+              ·{" "}
               {props.selectedNotes[0].length > 0
                 ? `${props.selectedNotes[0].length} tick sustain`
                 : "no sustain"}
             </p>
             <div className="button-row wrap">
-              <Button variant="subtle" onClick={() => props.onNoteForce("hopo")}>
-                HOPO
-              </Button>
-              <Button variant="subtle" onClick={() => props.onNoteForce("tap")}>
-                Tap
-              </Button>
-              <Button variant="ghost" onClick={() => props.onNoteForce(null)}>
-                Auto
-              </Button>
-              {props.track.instrument === "drums" && (
-                <Button variant="subtle" onClick={props.onToggleCymbal}>
-                  Cymbal
-                </Button>
-              )}
-              {props.track.instrument === "drums" &&
-                props.selectedNotes.some((note) => note.type === 0) && (
-                  <Button variant="subtle" onClick={props.onToggleDoubleKick}>
-                    Double kick
-                  </Button>
-                )}
-              {props.track.instrument === "drums" && (
+              {!isVocalPartInstrument(props.track.instrument) && (
                 <>
-                  <Button variant="subtle" onClick={() => props.onNoteDynamic("accent")}>
-                    Accent
+                  <Button variant="subtle" onClick={() => props.onNoteForce("hopo")}>
+                    HOPO
                   </Button>
-                  <Button variant="subtle" onClick={() => props.onNoteDynamic("ghost")}>
-                    Ghost
+                  <Button variant="subtle" onClick={() => props.onNoteForce("tap")}>
+                    Tap
                   </Button>
+                  <Button variant="ghost" onClick={() => props.onNoteForce(null)}>
+                    Auto
+                  </Button>
+                  {props.track.instrument === "drums" && (
+                    <Button variant="subtle" onClick={props.onToggleCymbal}>
+                      Cymbal
+                    </Button>
+                  )}
+                  {props.track.instrument === "drums" &&
+                    props.selectedNotes.some((note) => note.type === 0) && (
+                      <Button variant="subtle" onClick={props.onToggleDoubleKick}>
+                        Double kick
+                      </Button>
+                    )}
+                  {props.track.instrument === "drums" && (
+                    <>
+                      <Button variant="subtle" onClick={() => props.onNoteDynamic("accent")}>
+                        Accent
+                      </Button>
+                      <Button variant="subtle" onClick={() => props.onNoteDynamic("ghost")}>
+                        Ghost
+                      </Button>
+                    </>
+                  )}
+                  {props.track.instrument !== "drums" && (
+                    <Button variant="subtle" onClick={props.onMakeOpen}>
+                      Open
+                    </Button>
+                  )}
                 </>
-              )}
-              {props.track.instrument !== "drums" && (
-                <Button variant="subtle" onClick={props.onMakeOpen}>
-                  Open
-                </Button>
               )}
               <Button variant="danger" onClick={props.onDeleteSelection}>
                 Delete

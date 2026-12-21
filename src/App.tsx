@@ -7,6 +7,8 @@ import {
   DIFFICULTIES,
   INSTRUMENTS,
   INSTRUMENT_ORDER,
+  VOCAL_MAX_PITCH,
+  VOCAL_MIN_PITCH,
   createEmptyChart,
   difficultiesFor,
   emptyTrack,
@@ -150,10 +152,11 @@ export default function App() {
   const [lookupBusy, setLookupBusy] = useState(false);
 
   const timing = useMemo(() => Timing.fromChart(chart), [chart, revision]);
-  const track = useMemo(() => {
-    const activeDifficulty = INSTRUMENTS[instrument].hasNotes ? difficulty : "Expert";
-    return findTrack(chart, instrument, activeDifficulty) ?? emptyTrack(instrument, activeDifficulty);
-  }, [chart, instrument, difficulty, revision]);
+  const activeDifficulty: Difficulty = INSTRUMENTS[instrument].hasNotes ? difficulty : "Expert";
+  const track = useMemo(
+    () => findTrack(chart, instrument, activeDifficulty) ?? emptyTrack(instrument, activeDifficulty),
+    [chart, instrument, activeDifficulty, revision],
+  );
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const selectedNotes = useMemo(
     () => track.notes.filter((note) => selectionSet.has(note.id)),
@@ -342,7 +345,7 @@ export default function App() {
   const deleteSelection = () => {
     if (!selection.length) return;
     history.commit((c) => {
-      const target = ensureTrack(c, instrument, difficulty);
+      const target = ensureTrack(c, instrument, activeDifficulty);
       const set = new Set(selection);
       target.notes = target.notes.filter((note) => !set.has(note.id));
     });
@@ -352,18 +355,24 @@ export default function App() {
   const nudgeSelection = (deltaTick: number, deltaRow: number) => {
     if (!selection.length) return;
     history.commit((c) => {
-      const target = ensureTrack(c, instrument, difficulty);
+      const target = ensureTrack(c, instrument, activeDifficulty);
       const rows = buildRows(INSTRUMENTS[instrument]);
-      if (!rows.length) return;
       const set = new Set(selection);
       for (const note of target.notes) {
         if (!set.has(note.id)) continue;
         if (deltaTick) note.tick = Math.max(0, note.tick + deltaTick);
         if (deltaRow) {
-          const index = rows.findIndex((row) => row.type === note.type);
-          if (index < 0) continue;
-          const next = Math.min(rows.length - 1, Math.max(0, index + deltaRow));
-          note.type = rows[next].type;
+          if (!rows.length) {
+            note.type = Math.min(
+              VOCAL_MAX_PITCH - VOCAL_MIN_PITCH,
+              Math.max(0, note.type - deltaRow),
+            );
+          } else {
+            const index = rows.findIndex((row) => row.type === note.type);
+            if (index < 0) continue;
+            const next = Math.min(rows.length - 1, Math.max(0, index + deltaRow));
+            note.type = rows[next].type;
+          }
         }
       }
       sortNotes(target.notes);

@@ -64,8 +64,9 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
             </li>
             <li>
               <strong>No audio?</strong> Press play anyway: CHRT synthesizes the charted notes as a
-              guide track (frets blip in pitch, drums click), so you can check rhythm before the
-              song file is ready.
+              guide track (frets blip in pitch, drums click, Pro Keys plays a piano tone and
+              Vocals and harmonies sing their pitch), so you can check rhythm before the song
+              file is ready.
             </li>
             <li>
               <strong>Chart.</strong> Draw notes on the grid. Chords are notes in the same tick,

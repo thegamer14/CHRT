@@ -532,6 +532,32 @@ offsetChart.meta.offset = 0.25;
 ensureTrack(offsetChart, "guitar", "Expert").notes.push({ id: uid(), tick: 0, type: 0, length: 0 });
 const offsetEvent = buildChartSynthEvents(offsetChart, Timing.fromChart(offsetChart))[0];
 check("guide applies the chart offset", Math.abs(offsetEvent.time - 0.25) < 1e-9, offsetEvent.time);
+const richGuideChart = createEmptyChart();
+ensureTrack(richGuideChart, "proKeys", "Expert").notes.push({ id: uid(), tick: 0, type: 12, length: 192 });
+ensureTrack(richGuideChart, "proKeys", "Easy").notes.push({ id: uid(), tick: 0, type: 0, length: 192 });
+ensureTrack(richGuideChart, "vocals", "Expert").notes.push({ id: uid(), tick: 0, type: 24, length: 192 });
+ensureTrack(richGuideChart, "vocals", "Expert").notes.push({ id: uid(), tick: 192, type: 60, length: 0 });
+ensureTrack(richGuideChart, "harm2", "Expert").notes.push({ id: uid(), tick: 192, type: 27, length: 0 });
+const richGuide = buildChartSynthEvents(richGuideChart, Timing.fromChart(richGuideChart));
+check(
+  "guide plays Pro Keys as a piano voice",
+  richGuide.filter((event) => event.voice === "piano").length === 1 &&
+    richGuide.some((event) => event.voice === "piano" && event.lane === 12),
+  richGuide,
+);
+check(
+  "guide plays vocals and harmonies as a vocal voice",
+  richGuide.filter((event) => event.voice === "vocal").length === 2 &&
+    richGuide.some((event) => event.voice === "vocal" && event.lane === 24) &&
+    richGuide.some((event) => event.voice === "vocal" && event.lane === 27),
+  richGuide,
+);
+check(
+  "guide plays one difficulty per instrument",
+  richGuide.length === 3 &&
+    !richGuide.some((event) => event.voice === "piano" && event.lane === 0),
+  richGuide,
+);
 
 console.log("\n[project sanitising]");
 const broken = sanitizeChart({ meta: { name: "X" }, tracks: [{ instrument: "guitar", difficulty: "Expert", notes: [{ tick: 10, type: 1 }] }] });

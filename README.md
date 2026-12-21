@@ -154,8 +154,10 @@ so it's off by default). `notes.chart`, `song.ini` and `notes.mid` can also be s
   is charted at 130 BPM in a dotted feel may come back as 87, and the BPM field is the place to
   correct that.
 - **Guide track**: with no audio loaded, playback synthesizes the chart itself — pitched blips
-  for frets, kick/snare/cymbal hits for drums — so rhythm can be checked before the song file
-  exists. Nothing is written to the export; it is only for the editor's transport.
+  for frets, kick/snare/cymbal hits for drums, a piano tone for Pro Keys and a sung vowel tone
+  for Vocals and harmonies, following each note's pitch and sustain. It plays one difficulty
+  per instrument (Expert when present). Nothing is written to the export; it is only for the
+  editor's transport.
 - **Star power suggestions** on the densest measure-aligned passages, spaced out and kept clear
   of existing phrases.
 - **Online metadata**: title + artist → album/year via iTunes Search (MusicBrainz fallback) and

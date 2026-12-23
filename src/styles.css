@@ -933,8 +933,15 @@ code {
 
 .offset-row .btn {
   height: 28px;
-  padding: 0 7px;
+  padding: 0 8px;
   font-size: 11px;
+  white-space: nowrap;
+}
+
+.offset-row .input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .number-input {

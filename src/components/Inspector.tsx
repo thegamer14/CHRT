@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { formatBpm, formatTime, type Timing } from "../core/timing";
-import type { Chart, Note, SongMeta, Track } from "../core/types";
-import { VOCAL_MIN_PITCH, isVocalPartInstrument, pitchLabel } from "../core/types";
+import type { Chart, InstrumentId, Note, SongMeta, Track } from "../core/types";
+import { INSTRUMENTS, VOCAL_MIN_PITCH, isVocalPartInstrument, pitchLabel } from "../core/types";
+import { chartInstrumentsWithNotes } from "../audio/align";
 import { displayLyricLine, lyricLines, type LyricLine } from "../core/lyrics";
 import { Button } from "./ui";
 
@@ -16,6 +17,8 @@ export interface InspectorProps {
   songLength: number;
   onMetaChange(patch: Partial<SongMeta>): void;
   onOffsetChangeMs(ms: number): void;
+  onAutoAlign(instrument: InstrumentId): void;
+  alignBusy: boolean;
   onBpmChange(tick: number, bpm: number): void;
   onBpmRemove(tick: number): void;
   onBpmAdd(): void;
@@ -107,7 +110,15 @@ export function Inspector(props: InspectorProps) {
   const [newLyric, setNewLyric] = useState("");
   const [sigNumerator, setSigNumerator] = useState(4);
   const [sigDenominator, setSigDenominator] = useState(4);
+  const [alignTarget, setAlignTarget] = useState<InstrumentId | null>(null);
 
+  const alignOptions = chartInstrumentsWithNotes(props.chart);
+  const activeAlignTarget =
+    alignOptions.find((option) => option.instrument === alignTarget)?.instrument ??
+    alignOptions.find((option) => option.instrument === props.track.instrument)?.instrument ??
+    alignOptions[0]?.instrument ??
+    null;
+  const alignDisabled = !props.hasAudio || !activeAlignTarget || props.alignBusy;
   const sections = props.chart.events.filter((event) => /^section\s+/i.test(event.text));
   const lyrics = lyricLines(props.chart);
   const playheadBpm = props.timing.bpmAtTick(props.playheadTick);
@@ -198,6 +209,39 @@ export function Inspector(props: InspectorProps) {
 
             <div className="inspector-section">
               <h4>Audio sync</h4>
+              <div className="offset-row">
+                <select
+                  className="input"
+                  aria-label="Instrument to align"
+                  value={activeAlignTarget ?? ""}
+                  onChange={(event) => setAlignTarget(event.target.value as InstrumentId)}
+                  disabled={!props.hasAudio || !activeAlignTarget || props.alignBusy}
+                  title={props.hasAudio ? undefined : "Import the song audio first"}
+                >
+                  {alignOptions.length === 0 && <option value="">No instrument notes yet</option>}
+                  {alignOptions.map((option) => (
+                    <option key={option.instrument} value={option.instrument}>
+                      {INSTRUMENTS[option.instrument].name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="subtle"
+                  onClick={() => activeAlignTarget && props.onAutoAlign(activeAlignTarget)}
+                  disabled={alignDisabled}
+                  title={
+                    props.hasAudio
+                      ? "Moves the offset so this part's notes line up with the audio"
+                      : "Import the song audio first"
+                  }
+                >
+                  {props.alignBusy ? "Aligning…" : "Auto align"}
+                </Button>
+              </div>
+              <p className="panel-note">
+                Auto align moves the offset so the chosen part's notes land on the audio onsets. Check
+                the waveform, or pick another part, if the match looks wrong.
+              </p>
               <div className="offset-row">
                 <NumberInput
                   value={props.chart.meta.offset * 1000}

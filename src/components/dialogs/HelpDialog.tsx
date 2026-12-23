@@ -58,9 +58,11 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
             </li>
             <li>
               <strong>Sync.</strong> Detect the BPM from the audio, or set it by hand, then nudge
-              the offset until the beat grid lines up with the waveform. Detect scans the whole
-              track; it folds double/half-time and dotted feels together and only writes a point
-              where the tempo really settles somewhere new.
+              the offset until the beat grid lines up with the waveform. With audio loaded, pick
+              a part in Song → Audio sync and press Auto align to move the offset so that part's
+              note starts land on the audio onsets; it leaves the offset alone when it finds no
+              clear match. Detect scans the whole track; it folds double/half-time and dotted
+              feels together and only writes a point where the tempo really settles somewhere new.
             </li>
             <li>
               <strong>No audio?</strong> Press play anyway: CHRT synthesizes the charted notes as a

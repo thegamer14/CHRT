@@ -2,6 +2,12 @@ import { parseChart, writeChart } from "./chartIO";
 import { parseMidi, tickToSeconds, type MidiFile } from "./midi";
 import { autoChartMidi, autoChartTrackSet, phraseSpansFromEvents } from "./autochart";
 import { buildChartSynthEvents } from "../audio/synth";
+import {
+  chartInstrumentsWithNotes,
+  estimateChartOffset,
+  noteOnsetTimes,
+  offsetMatchIsClear,
+} from "../audio/align";
 import { simplifyNotes, simplifyNotesFor } from "./simplify";
 import { Timing, snapTick } from "./timing";
 import { sanitizeChart } from "../io/project";
@@ -2302,6 +2308,136 @@ check(
   "split score vocals become lead, HARM1 and HARM2",
   scoreHarmony.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2",
   scoreHarmony.tracks.map((entry) => entry.instrument),
+);
+
+console.log("\n[audio auto align]");
+const alignHits: number[] = [];
+{
+  let state = 2463534242;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  let cursor = 0.35;
+  while (cursor < 11.2) {
+    alignHits.push(cursor);
+    cursor += 0.21 + random() * 0.53;
+  }
+}
+const alignBursts = (rate: number, duration: number, hits: number[]) => {
+  const samples = new Float32Array(Math.round(duration * rate));
+  let state = 12345;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  const attack = Math.round(0.015 * rate);
+  const decay = 0.045 * rate;
+  for (const time of hits) {
+    const start = Math.round(time * rate);
+    for (let i = 0; i < attack + decay * 4; i++) {
+      const at = start + i;
+      if (at >= samples.length) break;
+      const rise = i < attack ? i / attack : 1;
+      const fall = Math.exp(-Math.max(0, i - attack) / decay);
+      samples[at] += (random() * 2 - 1) * rise * fall * 0.5;
+    }
+  }
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] += Math.sin((i / rate) * Math.PI * 2 * 220) * 0.02;
+  }
+  return samples;
+};
+const alignAudio = alignBursts(44100, 13, alignHits);
+const alignTruth = 0.42;
+const aligned = estimateChartOffset(
+  alignAudio,
+  44100,
+  alignHits.map((time) => time - alignTruth),
+);
+check(
+  "auto align finds the audio offset",
+  Boolean(aligned) && Math.abs((aligned?.offsetSeconds ?? 9) - alignTruth) < 0.025,
+  aligned,
+);
+check("auto align reports a clear match", Boolean(aligned && offsetMatchIsClear(aligned)), aligned);
+const alignAudio48k = alignBursts(48000, 13, alignHits);
+const aligned48k = estimateChartOffset(
+  alignAudio48k,
+  48000,
+  alignHits.map((time) => time + 0.87),
+);
+check(
+  "auto align works at 48 kHz for a late chart",
+  Boolean(aligned48k) && Math.abs((aligned48k?.offsetSeconds ?? 9) + 0.87) < 0.025,
+  aligned48k,
+);
+const silentAlign = estimateChartOffset(
+  new Float32Array(44100 * 6),
+  44100,
+  alignHits.map((time) => time - 5),
+);
+check("auto align gives up on silence", silentAlign === null, silentAlign);
+check(
+  "auto align rejects a weak match",
+  Boolean(aligned && !offsetMatchIsClear({ ...aligned, score: 0.01 })),
+);
+const alignSong = createEmptyChart();
+alignSong.bpms = [{ tick: 0, bpm: 120 }];
+const alignSongTrack = ensureTrack(alignSong, "vocals", "Expert");
+for (const hit of alignHits) {
+  alignSongTrack.notes.push({
+    id: uid(),
+    tick: Math.round((hit - alignTruth) * 384),
+    type: 24,
+    length: 48,
+  });
+}
+const alignedFromChart = estimateChartOffset(
+  alignAudio,
+  44100,
+  noteOnsetTimes(alignSong, "vocals", Timing.fromChart(alignSong)),
+);
+check(
+  "auto align reads the offset from chart notes",
+  Boolean(alignedFromChart) &&
+    Math.abs((alignedFromChart?.offsetSeconds ?? 9) - alignTruth) < 0.03,
+  alignedFromChart,
+);
+const alignChart = createEmptyChart();
+alignChart.bpms = [{ tick: 0, bpm: 120 }];
+const alignTiming = Timing.fromChart(alignChart);
+const alignVocals = ensureTrack(alignChart, "vocals", "Expert");
+alignVocals.notes.push(
+  { id: uid(), tick: 0, type: 24, length: 48 },
+  { id: uid(), tick: 0, type: 28, length: 48 },
+  { id: uid(), tick: 48, type: 26, length: 48 },
+  { id: uid(), tick: 96, type: 29, length: 48, slide: true },
+  { id: uid(), tick: 144, type: 30, length: 48 },
+);
+const alignTimes = noteOnsetTimes(alignChart, "vocals", alignTiming);
+check(
+  "auto align uses one start per chord and skips slide notes",
+  alignTimes.length === 3 &&
+    alignTimes[0] === 0 &&
+    Math.abs(alignTimes[1] - alignTiming.secondsAtTick(48)) < 1e-9 &&
+    Math.abs(alignTimes[2] - alignTiming.secondsAtTick(144)) < 1e-9,
+  alignTimes,
+);
+const alignOptionsChart = createEmptyChart();
+ensureTrack(alignOptionsChart, "guitar", "Expert").notes.push(
+  { id: uid(), tick: 0, type: 0, length: 0 },
+  { id: uid(), tick: 96, type: 1, length: 0 },
+);
+ensureTrack(alignOptionsChart, "guitar", "Hard").notes.push({ id: uid(), tick: 0, type: 0, length: 0 });
+ensureTrack(alignOptionsChart, "bass", "Hard").notes.push({ id: uid(), tick: 0, type: 0, length: 0 });
+ensureTrack(alignOptionsChart, "proKeys", "Expert").notes.push({ id: uid(), tick: 0, type: 4, length: 0 });
+const alignOptions = chartInstrumentsWithNotes(alignOptionsChart);
+check(
+  "auto align lists the parts that have notes",
+  alignOptions.map((option) => `${option.instrument}:${option.noteCount}`).join(",") ===
+    "guitar:2,bass:1,proKeys:1",
+  alignOptions,
 );
 
 if (failures > 0) {

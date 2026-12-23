@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioEngine } from "./audio/engine";
 import { buildChartSynthEvents } from "./audio/synth";
+import { estimateChartOffset, noteOnsetTimes, offsetMatchIsClear } from "./audio/align";
 import { formatBpm, snapTick, snapTicks, Timing } from "./core/timing";
 import type { Chart, ChartEvent, Difficulty, InstrumentId, Note, Phrase, SongMeta } from "./core/types";
 import {
@@ -150,6 +151,7 @@ export default function App() {
   const [midiBusy, setMidiBusy] = useState(false);
   const [cover, setCover] = useState<{ blob: Blob; url: string; name: string } | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
+  const [alignBusy, setAlignBusy] = useState(false);
 
   const timing = useMemo(() => Timing.fromChart(chart), [chart, revision]);
   const activeDifficulty: Difficulty = INSTRUMENTS[instrument].hasNotes ? difficulty : "Expert";
@@ -845,6 +847,59 @@ export default function App() {
       kind: "info",
       text: `Followed ${estimate.beatCount} beats: ${formatBpm(points[0].bpm)} BPM at the start${levelBpm ? ` (chart level ${formatBpm(levelBpm)})` : ""}${low !== high ? `, drifting between ${formatBpm(low)} and ${formatBpm(high)}` : ""}, ${points.length - 1} tempo change${points.length - 1 === 1 ? "" : "s"}. Check the grid against the waveform.`,
     });
+  };
+
+  const autoAlignChart = async (target: InstrumentId) => {
+    const buffer = engine.buffer;
+    if (!buffer) {
+      setToast({ kind: "error", text: "Import the song audio before auto aligning." });
+      return;
+    }
+    const name = INSTRUMENTS[target].name;
+    const times = noteOnsetTimes(chart, target, timing);
+    if (times.length < 4) {
+      setToast({ kind: "error", text: `${name} needs at least 4 note starts to auto align.` });
+      return;
+    }
+    setAlignBusy(true);
+    try {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
+      const result = estimateChartOffset(monoFromBuffer(buffer), buffer.sampleRate, times);
+      if (!result) {
+        setToast({ kind: "error", text: "Could not read the audio, or it is too quiet to auto align." });
+        return;
+      }
+      if (!offsetMatchIsClear(result)) {
+        setToast({
+          kind: "error",
+          text: `No clear match for ${name} in this audio. Try another part, or set the offset by hand.`,
+        });
+        return;
+      }
+      const previous = chart.meta.offset;
+      const next = Math.round(result.offsetSeconds * 1000) / 1000;
+      history.commit((c) => {
+        c.meta.offset = next;
+      });
+      const beforeMs = Math.round(previous * 1000);
+      const nextMs = Math.round(next * 1000);
+      const moved = nextMs - beforeMs;
+      const movement =
+        moved === 0
+          ? `offset unchanged at ${nextMs} ms`
+          : `offset moved from ${beforeMs} ms to ${nextMs} ms (${moved > 0 ? "later" : "earlier"} by ${Math.abs(moved)} ms)`;
+      setToast({
+        kind: "info",
+        text: `Aligned to ${name}: ${movement}. Check it on the waveform.`,
+      });
+    } catch (cause) {
+      setToast({
+        kind: "error",
+        text: cause instanceof Error ? `Auto align failed: ${cause.message}` : "Auto align failed.",
+      });
+    } finally {
+      setAlignBusy(false);
+    }
   };
 
   const removeBpm = (tick: number) => {
@@ -1767,6 +1822,8 @@ export default function App() {
           audioName={audio?.name ?? ""}
           onMetaChange={updateMeta}
           onOffsetChangeMs={(ms) => updateMeta({ offset: ms / 1000 })}
+          onAutoAlign={(target) => void autoAlignChart(target)}
+          alignBusy={alignBusy}
           onBpmChange={changeBpm}
           onBpmRemove={removeBpm}
           onBpmAdd={addBpm}

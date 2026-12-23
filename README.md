@@ -162,6 +162,10 @@ so it's off by default). `notes.chart`, `song.ini` and `notes.mid` can also be s
   The number it reports is the strongest pulse, not necessarily the one a chart used: a song that
   is charted at 130 BPM in a dotted feel may come back as 87, and the BPM field is the place to
   correct that.
+- **Auto align**: with audio loaded, pick a part in the Song tab's Audio sync section and press
+  Auto align. CHRT compares that part's note starts with the audio's mid-band onsets across a
+  ±20 second range and sets the offset to the best match. It keeps the old offset and says so
+  when no clear match is found; use another part or nudge the offset by hand if needed.
 - **Guide track**: with no audio loaded, playback synthesizes the chart itself with an
   instrument-style sound for every part — plucked electric guitar and bass, electric-piano keys,
   a drum kit (kick, snare, hi-hat, toms, ride and crash from the lane and cymbal flags), a piano

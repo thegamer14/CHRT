@@ -59,9 +59,9 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   variants, split into difficulties by pitch band (96–100 = Expert, 84–88 = Hard, …). Star power
   (`116`), solos (`103`), fills (`120`), tap/HOPO flags (`104`/`101`), sections from `EVENTS`
   text, tempo/time-signature and `FF 05` lyrics all come across. `PART VOCALS` keeps its pitch
-  notes, lyrics and phrases, and `HARM1`–`HARM3` become Harmony 1–3 (HARM1 is rebuilt as the lead
-  copy with shared phrases). A picker shows what was found and lets you choose which instruments
-  to import.
+  notes, lyrics and phrases, and `HARM1`–`HARM3` become Harmony 1–3 (a distinct HARM1 keeps its
+  own notes; an exact copy of PART VOCALS is rebuilt from the lead with shared phrases). A picker
+  shows what was found and lets you choose which instruments to import.
 - **Performance MIDI** (a tab export, a piano roll, a MIDI transcription) is not a Rock Band
   chart — the same picker offers **Auto-chart a performance**, which lays out notes per chosen
   track (five-fret, six-fret GHL, Pro Keys, drums, or vocals with harmonies), with Expert charted
@@ -142,15 +142,19 @@ They export only in `notes.mid`: Pro Keys as `PART REAL_KEYS_X/H/M/E` (initial r
 every difficulty, lane shifts on Expert/Hard when notes leave the 17-key window), vocals as
 `PART VOCALS` with pitch notes, lyrics (and `+` lyrics for slides) and phrases, and harmonies as `HARM1`, `HARM2`, `HARM3`
 in that order (HARM1 carries the shared phrases and the lead line, HARM2 holds backing 1, HARM3
-holds the third part's lyrics without phrases). `.chart` files cannot hold any of these, so the
-export dialog turns on `notes.mid` automatically and warns if it is switched off.
+holds the third part's lyrics without phrases). Vocal lyrics are snapped to note starts on export,
+and harmony phrases are widened so HARM1 covers every harmony note and HARM2 covers every HARM3
+note. `.chart` files cannot hold any of these, so the export dialog turns on `notes.mid`
+automatically and warns if it is switched off.
 
 **Export**
 A zip with `FolderName/notes.chart`, `song.ini` and `song.ogg|mp3|wav`, ready for Clone Hero's
 `Songs` folder. The export dialog is the option panel: uncheck instruments to drop them from the
 chart, the MIDI and the `diff_*` ratings; choose whether the audio and `album.png` go in; and
 optionally add `notes.mid` (Clone Hero loads the MIDI instead of the chart when both are present,
-so it's off by default). `notes.chart`, `song.ini` and `notes.mid` can also be saved separately.
+so it's off by default). `song.ini` writes the chart offset as `delay` (whole milliseconds, as
+Clone Hero and YARG read it) and keeps `offset` for older CHRT files. `notes.chart`, `song.ini` and
+`notes.mid` can also be saved separately.
 
 **Smart tools**
 - **Tempo detection** across the whole track: overlapping windows are analysed (onset envelope →
@@ -204,7 +208,8 @@ so it's off by default). `notes.chart`, `song.ini` and `notes.mid` can also be s
 - `<tick> = S 2 <length>` star power, `S 64/65/66` fills and rolls, local `E solo` events.
 - Lyrics: `E "phrase_start"`, `E "lyric <syllable>"`, `E "phrase_end"`, ordered so the phrase end
   precedes a phrase start at the same tick. `phase_*` (the old misspelling) is accepted on import.
-- Resolution defaults to 192 PPQ. `Offset` is seconds in the chart and milliseconds in `song.ini`.
+- Resolution defaults to 192 PPQ. `Offset` is seconds in the chart; `song.ini` stores it in
+  milliseconds as `delay` (and as `offset`, which CHRT also accepts on import).
 
 Not implemented: **PS3 `.pkg`** and **encrypted `.con` payloads**. A `.pkg` wraps its contents in
 EDAT, encrypted with a per-song key that only the console holds, so the chart cannot be recovered

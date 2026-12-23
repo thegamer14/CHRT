@@ -37,7 +37,11 @@ import {
   withStarPowerSuggestions,
 } from "./core/starPower";
 import { readScoreFile, isScoreFile } from "./core/scoreImport";
-import { autoChartTrackSet, type AutoChartTrackRequest } from "./core/autochart";
+import {
+  autoChartTrackSet,
+  buildVocalTrackEvents,
+  type AutoChartTrackRequest,
+} from "./core/autochart";
 import {
   fetchCoverGroup,
   fetchImage,
@@ -1458,16 +1462,34 @@ export default function App() {
   const applyAutoChart = (payload: AutoChartPayload) => {
     const isVocals = payload.instrument === "vocals";
     const movedNotes = isVocals ? payload.harmonyNotes ?? [] : [];
+    let incomingEvents = payload.events;
     history.commit((c) => {
       if (isVocals) {
         const target = ensureTrack(c, "vocals", "Expert");
         const notes = payload.notes.map((note) => ({ ...note, id: uid() }));
         target.notes = payload.replace ? notes : [...target.notes, ...notes];
         sortNotes(target.notes);
+        const movedTicks = new Set(movedNotes.map((note) => Math.round(note.tick)));
+        const leadTicks = new Set(payload.notes.map((note) => Math.round(note.tick)));
+        const movedOnlyTicks = new Set([...movedTicks].filter((tick) => !leadTicks.has(tick)));
+        incomingEvents = buildVocalTrackEvents(payload.events, payload.notes, {
+          resolution: c.resolution,
+          dropTicks: movedOnlyTicks,
+        });
         if (movedNotes.length) {
-          for (const [instrument, source] of [
-            ["harm1", payload.notes],
-            ["harm2", movedNotes],
+          const harm1Events = buildVocalTrackEvents(payload.events, payload.notes, {
+            resolution: c.resolution,
+            dropTicks: movedOnlyTicks,
+            coverNotes: movedNotes,
+          });
+          const harm2Events = buildVocalTrackEvents(payload.events, movedNotes, {
+            resolution: c.resolution,
+            onlyTicks: movedTicks,
+            hiddenTicks: new Set([...movedTicks].filter((tick) => leadTicks.has(tick))),
+          });
+          for (const [instrument, source, sourceEvents] of [
+            ["harm1", payload.notes, harm1Events],
+            ["harm2", movedNotes, harm2Events],
           ] as const) {
             const harmony = ensureTrack(c, instrument, "Expert");
             const harmonyNotes = source.map((note) => ({ ...note, id: uid() }));
@@ -1475,8 +1497,8 @@ export default function App() {
               ? harmonyNotes
               : [...harmony.notes, ...harmonyNotes];
             sortNotes(harmony.notes);
-            if (payload.events.length) {
-              const harmonyEvents = payload.events.map((event) => ({ ...event, id: uid("e") }));
+            if (sourceEvents.length) {
+              const harmonyEvents = sourceEvents.map((event) => ({ ...event, id: uid("e") }));
               harmony.events = payload.replace
                 ? harmonyEvents
                 : [...harmony.events, ...harmonyEvents];
@@ -1491,14 +1513,14 @@ export default function App() {
           sortNotes(target.notes);
         }
       }
-      if (payload.events.length) {
+      if (incomingEvents.length) {
         const hasIncomingLyrics = payload.events.some((event) => isLyricEvent(event.text));
         if (payload.replace && hasIncomingLyrics) {
           c.events = c.events.filter(
             (event) => !phraseMarker(event.text) && !isLyricEvent(event.text),
           );
         }
-        c.events.push(...payload.events.map((event) => ({ ...event, id: uid("e") })));
+        c.events.push(...incomingEvents.map((event) => ({ ...event, id: uid("e") })));
         sortChartEvents(c);
       }
       if (payload.applyTempo && payload.bpms.length) {
@@ -1509,7 +1531,7 @@ export default function App() {
     setInstrument(payload.instrument);
     setDifficulty("Expert");
     setSelection([]);
-    const lyricWordCount = payload.events.filter((event) => isLyricEvent(event.text)).length;
+    const lyricWordCount = incomingEvents.filter((event) => isLyricEvent(event.text)).length;
     const movedText = movedNotes.length
       ? ` ${movedNotes.length} overlapping notes moved to Harmony 2.`
       : "";

@@ -8,6 +8,11 @@ import {
   VOCAL_MIN_PITCH,
 } from "./types";
 import { isLyricEvent, lyricBody, phraseMarker } from "./lyrics";
+import {
+  buildVocalTrackEvents,
+  mergePhraseSpans,
+  phraseSpansFromEvents,
+} from "./autochart";
 import { normalizeBpms, normalizeTimeSigs } from "./timing";
 
 const DIFFICULTY_INDEX: Record<Difficulty, number> = {
@@ -236,6 +241,18 @@ function vocalEventsData(source: ChartEvent[]): VocalEventData {
   return { spans: cleanedSpans, words };
 }
 
+function addSlideMark(text: string): string {
+  let start = text.length;
+  while (start > 0 && "+#^*%$/".includes(text[start - 1])) start -= 1;
+  const tail = text.slice(start);
+  if (tail.includes("+")) return text;
+  return `${text.slice(0, start)}+${tail}`;
+}
+
+function hiddenWord(text: string): string {
+  return text.endsWith("$") ? text : `${text}$`;
+}
+
 function pushVocalTrack(
   trackBytes: number[][],
   name: string,
@@ -246,7 +263,7 @@ function pushVocalTrack(
   const validNotes = notes.filter(
     (note) => note.type >= 0 && note.type <= VOCAL_MAX_PITCH - VOCAL_MIN_PITCH,
   );
-  if (!validNotes.length && !data.words.length) return;
+  if (!validNotes.length && !data.words.length && !(writePhrases && data.spans.length)) return;
   const events: RawEvent[] = [];
   if (writePhrases) {
     for (const span of data.spans) {
@@ -262,7 +279,7 @@ function pushVocalTrack(
   for (const tick of slideTicks) {
     const atTick = words.find((word) => word.tick === tick);
     if (atTick) {
-      if (!atTick.text.endsWith("+")) atTick.text = `${atTick.text}+`;
+      atTick.text = addSlideMark(atTick.text);
     } else {
       words.push({ tick, text: "+" });
     }
@@ -502,37 +519,70 @@ export function writeMidi(chart: Chart, options: MidiWriteOptions = {}): ArrayBu
     const leadNotes = chart.tracks.find(
       (track) => track.instrument === "vocals" && track.difficulty === "Expert",
     )?.notes ?? [];
-    const leadData = vocalEventsData(chart.events);
-    pushVocalTrack(trackBytes, "PART VOCALS", leadData, leadNotes, true);
-
-    const harmonyTracks: { index: number; track: Track; data: VocalEventData }[] = [];
-    HARMONY_INSTRUMENTS.forEach((id, index) => {
+    const validVocalNotes = (notes: Note[]): Note[] =>
+      notes.filter((note) => note.type >= 0 && note.type <= VOCAL_MAX_PITCH - VOCAL_MIN_PITCH);
+    const leadValidNotes = validVocalNotes(leadNotes);
+    const leadNoteTicks = new Set(leadValidNotes.map((note) => Math.max(0, Math.round(note.tick))));
+    const harmonyTracks = HARMONY_INSTRUMENTS.map((id, index) => {
       const track = chart.tracks.find(
         (candidate) => candidate.instrument === id && candidate.difficulty === "Expert",
       );
-      if (!track) return;
-      harmonyTracks.push({ index, track, data: vocalEventsData(track.events) });
+      if (!track) return null;
+      return { index, track, notes: validVocalNotes(track.notes) };
+    }).filter((entry): entry is { index: number; track: Track; notes: Note[] } => entry !== null);
+    const harmonyNoteTicks = new Set<number>();
+    for (const entry of harmonyTracks) {
+      for (const note of entry.notes) harmonyNoteTicks.add(Math.max(0, Math.round(note.tick)));
+    }
+    const leadEvents = buildVocalTrackEvents(chart.events, leadValidNotes, {
+      resolution: chart.resolution,
+      dropTicks:
+        leadValidNotes.length > 0
+          ? new Set([...harmonyNoteTicks].filter((tick) => !leadNoteTicks.has(tick)))
+          : undefined,
     });
-    if (harmonyTracks.some((entry) => entry.track.notes.length || entry.data.words.length)) {
-      const allSpans = harmonyTracks
-        .flatMap((entry) => entry.data.spans)
-        .sort((a, b) => a.start - b.start);
+    const leadData = vocalEventsData(leadEvents);
+    pushVocalTrack(trackBytes, "PART VOCALS", leadData, leadValidNotes, true);
+
+    if (
+      harmonyTracks.some(
+        (entry) => entry.notes.length || entry.track.events.length || entry.track.phrases.length,
+      )
+    ) {
+      const harm2Notes = harmonyTracks.find((entry) => entry.index === 1)?.notes ?? [];
+      const harm3Notes = harmonyTracks.find((entry) => entry.index === 2)?.notes ?? [];
+      const baseSpans = mergePhraseSpans([
+        ...phraseSpansFromEvents(chart.events),
+        ...harmonyTracks.flatMap((entry) => phraseSpansFromEvents(entry.track.events)),
+      ]);
       for (const entry of harmonyTracks) {
         const isHarm3 = entry.index === 2;
-        let data = entry.data;
-        if (entry.index === 0) {
-          const spans = data.spans.length
-            ? data.spans
-            : allSpans.reduce<VocalSpan[]>((acc, span) => {
-                const last = acc[acc.length - 1];
-                if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
-                else acc.push({ ...span });
-                return acc;
-              }, []);
-          const words = data.words.length ? data.words : leadData.words;
-          data = { spans, words };
-        }
-        pushVocalTrack(trackBytes, `HARM${entry.index + 1}`, data, entry.track.notes, !isHarm3);
+        const sourceData = vocalEventsData(entry.track.events);
+        const fillWords =
+          entry.index === 0
+            ? leadData.words
+            : entry.index === 1 && !sourceData.words.length
+              ? leadData.words.map((word) => ({ tick: word.tick, text: hiddenWord(word.text) }))
+              : undefined;
+        const events = buildVocalTrackEvents(entry.track.events, entry.notes, {
+          resolution: chart.resolution,
+          extraSpans: isHarm3 ? undefined : baseSpans,
+          coverNotes:
+            entry.index === 0
+              ? [...harm2Notes, ...harm3Notes]
+              : entry.index === 1
+                ? harm3Notes
+                : undefined,
+          fillWords,
+          phrases: !isHarm3,
+        });
+        pushVocalTrack(
+          trackBytes,
+          `HARM${entry.index + 1}`,
+          vocalEventsData(events),
+          entry.notes,
+          !isHarm3,
+        );
       }
     }
   }

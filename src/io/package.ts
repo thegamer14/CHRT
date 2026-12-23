@@ -138,7 +138,9 @@ export function applyIni(chart: Chart, iniText: string): Chart {
   chart.meta.genre = meta.genre || chart.meta.genre;
   chart.meta.year = meta.year || chart.meta.year;
   chart.meta.charter = meta.charter || chart.meta.charter;
-  if (ini.raw.has("song.offset") || ini.raw.has("offset")) {
+  const hasDelay = ini.raw.has("song.delay") || ini.raw.has("delay");
+  const hasOffset = ini.raw.has("song.offset") || ini.raw.has("offset");
+  if ((hasDelay && ini.offsetMs !== 0) || (!hasDelay && hasOffset)) {
     chart.meta.offset = ini.offsetMs / 1000;
   }
   if (ini.raw.has("song.preview_start_time") || ini.raw.has("preview_start_time")) {

@@ -1,6 +1,12 @@
 import { parseChart, writeChart } from "./chartIO";
 import { parseMidi, tickToSeconds, type MidiFile } from "./midi";
-import { autoChartMidi, autoChartTrackSet, phraseSpansFromEvents } from "./autochart";
+import {
+  autoChartMidi,
+  autoChartTrackSet,
+  buildVocalTrackEvents,
+  phraseSpansFromEvents,
+  splitSlideMarkup,
+} from "./autochart";
 import { buildChartSynthEvents } from "../audio/synth";
 import {
   chartInstrumentsWithNotes,
@@ -35,12 +41,8 @@ import {
   vocalPitchCenter,
   vocalPitchType,
 } from "../components/timelineLayout";
-import {
-  displayLyricLine,
-  lyricLines,
-  setLyricLineText,
-  writeLyricLines,
-} from "./lyrics";
+import { addLyricLine, displayLyricLine, lyricLines, setLyricLineText, writeLyricLines } from "./lyrics";
+import { parseSongIni, writeSongIni } from "./songIni";
 import { parseTtml, ttmlToLyricLines } from "./ttml";
 import { buildChartFromMidi, scanMidiForChart } from "./midiChart";
 import { writeMidi } from "./midiWrite";
@@ -451,6 +453,8 @@ const vocalTrackMidi: MidiFile = {
       notes: [
         { startTick: 0, endTick: 1920, pitch: 105, velocity: 100, channel: 0 },
         { startTick: 0, endTick: 240, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 240, endTick: 480, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 1440, endTick: 1680, pitch: 60, velocity: 100, channel: 0 },
       ],
     },
   ],
@@ -469,10 +473,10 @@ check(
 );
 check(
   "vocals keep pitch notes and lyric events",
-  vocalChart.notes.length === 1 &&
+  vocalChart.notes.length === 3 &&
     vocalChart.notes[0].type === 60 - 36 &&
     vocalChart.notes[0].tick === 0 &&
-    vocalChart.stats.chartedNotes === 1 &&
+    vocalChart.stats.chartedNotes === 3 &&
     vocalChart.stats.lyricEvents === 3,
   vocalChart,
 );
@@ -515,7 +519,7 @@ const mixedSet = autoChartTrackSet(
 );
 check(
   "track set carries vocal events and notes together",
-  mixedSet.tracks.some((entry) => entry.instrument === "vocals" && entry.events.length > 0 && entry.notes.length === 1) &&
+  mixedSet.tracks.some((entry) => entry.instrument === "vocals" && entry.events.length > 0 && entry.notes.length === 3) &&
     mixedSet.tracks.some((entry) => entry.instrument === "guitar" && entry.notes.length > 0),
   mixedSet,
 );
@@ -2308,6 +2312,212 @@ check(
   "split score vocals become lead, HARM1 and HARM2",
   scoreHarmony.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2",
   scoreHarmony.tracks.map((entry) => entry.instrument),
+);
+
+console.log("\n[lyric alignment and export offsets]");
+const slideLove = splitSlideMarkup("love+$");
+check(
+  "lyric slide markup reads symbols after +",
+  slideLove.slide && slideLove.text === "love$" && splitSlideMarkup("+$").slide && !splitSlideMarkup("in-#$").slide,
+  { slideLove, bare: splitSlideMarkup("+$"), plain: splitSlideMarkup("in-#$") },
+);
+const fallbackAlignMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Vocals",
+      programs: new Set(),
+      texts: [],
+      notes: [
+        { startTick: 480, endTick: 720, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 960, endTick: 1200, pitch: 62, velocity: 100, channel: 0 },
+      ],
+    },
+    {
+      index: 1,
+      name: "Lyrics",
+      programs: new Set(),
+      texts: [
+        { tick: 100, text: "hel-", kind: "lyric" },
+        { tick: 1500, text: "lo", kind: "lyric" },
+      ],
+      notes: [],
+    },
+  ],
+};
+const fallbackAlignChart = autoChartMidi(fallbackAlignMidi, {
+  ...tabOptions,
+  trackIndex: 0,
+  instrument: "vocals",
+});
+check(
+  "fallback lyrics snap to the chosen track's notes",
+  fallbackAlignChart.events.filter((event) => event.text.startsWith("lyric ")).map((event) => event.tick).join(",") === "192,384" &&
+    fallbackAlignChart.events.some((event) => event.text === "phrase_start" && event.tick === 192) &&
+    fallbackAlignChart.events.some((event) => event.text === "phrase_end" && event.tick >= 384),
+  fallbackAlignChart.events,
+);
+const overlapMoveMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "PART VOCALS",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "But", kind: "lyric" },
+        { tick: 480, text: "how", kind: "lyric" },
+        { tick: 960, text: "am", kind: "lyric" },
+      ],
+      notes: [
+        { startTick: 0, endTick: 480, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 960, pitch: 64, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 720, pitch: 67, velocity: 100, channel: 0 },
+        { startTick: 960, endTick: 1200, pitch: 62, velocity: 100, channel: 0 },
+      ],
+    },
+  ],
+};
+const overlapMoveSet = autoChartTrackSet(overlapMoveMidi, [{ trackIndex: 0, instrument: "vocals" }], {
+  resolution: 192,
+});
+const moveLeadPart = overlapMoveSet.tracks.find((entry) => entry.instrument === "vocals");
+const moveHarm2Part = overlapMoveSet.tracks.find((entry) => entry.instrument === "harm2");
+check(
+  "moved vocal notes take their words to HARM2",
+  Boolean(
+    moveLeadPart &&
+      moveHarm2Part &&
+      moveHarm2Part.notes.length === 1 &&
+      moveHarm2Part.notes[0].tick === 192 &&
+      moveHarm2Part.events.some((event) => event.text === "lyric how$") &&
+      moveLeadPart.events.some((event) => event.text === "lyric how") &&
+      moveLeadPart.events.every((event) => !event.text.startsWith("lyric ") || moveLeadPart.notes.some((note) => note.tick === event.tick)),
+  ),
+  { lead: moveLeadPart, harm2: moveHarm2Part },
+);
+const distinctHarmMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "PART VOCALS",
+      programs: new Set(),
+      texts: [0, 480, 960, 1440, 1920].map((tick, i) => ({ tick, text: `w${i}`, kind: "lyric" as const })),
+      notes: [0, 480, 960, 1440, 1920].map((tick) => ({ startTick: tick, endTick: tick + 240, pitch: 60, velocity: 100, channel: 0 })),
+    },
+    {
+      index: 1,
+      name: "HARM1",
+      programs: new Set(),
+      texts: [0, 480, 960, 1440].map((tick, i) => ({ tick, text: `w${i}`, kind: "lyric" as const })),
+      notes: [0, 480, 960, 1440].map((tick) => ({ startTick: tick, endTick: tick + 240, pitch: 62, velocity: 100, channel: 0 })),
+    },
+  ],
+};
+const distinctHarmSet = autoChartTrackSet(
+  distinctHarmMidi,
+  [0, 1].map((trackIndex) => ({ trackIndex, instrument: "vocals" as const })),
+  { resolution: 192 },
+);
+const distinctHarm1 = distinctHarmSet.tracks.find((entry) => entry.instrument === "harm1");
+check(
+  "distinct HARM1 is kept instead of dropped as a copy",
+  Boolean(distinctHarm1 && distinctHarm1.notes.length === 4 && distinctHarm1.notes.every((note) => note.type === 62 - VOCAL_MIN_PITCH)) &&
+    !distinctHarmSet.skipped.some((entry) => entry.reason.includes("repeats")),
+  { tracks: distinctHarmSet.tracks.map((entry) => entry.instrument), skipped: distinctHarmSet.skipped, harm1: distinctHarm1?.notes },
+);
+const misalignedVocalChart = createEmptyChart();
+misalignedVocalChart.tracks = misalignedVocalChart.tracks.map((track) => ({ ...track, notes: [], events: [] }));
+misalignedVocalChart.events = [];
+const misalignedTrack = ensureTrack(misalignedVocalChart, "vocals", "Expert");
+misalignedTrack.notes = [
+  { id: uid(), tick: 0, type: 24, length: 60 },
+  { id: uid(), tick: 96, type: 26, length: 60 },
+  { id: uid(), tick: 192, type: 28, length: 60 },
+];
+misalignedVocalChart.events = [
+  { id: uid("e"), tick: 0, text: "phrase_start" },
+  { id: uid("e"), tick: 10, text: "lyric one" },
+  { id: uid("e"), tick: 150, text: "lyric two" },
+  { id: uid("e"), tick: 400, text: "lyric three" },
+  { id: uid("e"), tick: 420, text: "phrase_end" },
+];
+const misalignedOut = parseMidi(writeMidi(misalignedVocalChart));
+const misalignedOutVox = misalignedOut.tracks.find((track) => track.name === "PART VOCALS");
+const misalignedOutNotes = new Set(
+  (misalignedOutVox?.notes ?? []).filter((note) => note.pitch !== 105).map((note) => note.startTick),
+);
+const misalignedOutWords = (misalignedOutVox?.texts ?? []).filter((event) => event.kind === "lyric");
+check(
+  "export snaps off-note lyrics to vocal note ticks",
+  Boolean(misalignedOutVox && misalignedOutWords.length === 3 && misalignedOutWords.every((word) => misalignedOutNotes.has(word.tick))),
+  misalignedOutWords.map((word) => `${word.tick}:${word.text}`),
+);
+const lyricEditChart = createEmptyChart();
+lyricEditChart.tracks = lyricEditChart.tracks.map((track) => ({ ...track, notes: [], events: [] }));
+lyricEditChart.events = [];
+lyricEditChart.tracks.find((track) => track.instrument === "vocals" && track.difficulty === "Expert")!.notes = [
+  { id: uid(), tick: 0, type: 24, length: 48 },
+  { id: uid(), tick: 48, type: 26, length: 48 },
+  { id: uid(), tick: 96, type: 28, length: 48 },
+];
+addLyricLine(lyricEditChart, 0, "one two three", 144);
+const addedLyricTicks = lyricEditChart.events.filter((event) => event.text.startsWith("lyric ")).map((event) => event.tick);
+check("added lyric line uses vocal note ticks", addedLyricTicks.join(",") === "0,48,96", addedLyricTicks);
+const editedLine = lyricLines(lyricEditChart)[0];
+if (editedLine) setLyricLineText(lyricEditChart, editedLine, "a b c");
+const editedLyricTicks = lyricEditChart.events.filter((event) => event.text.startsWith("lyric ")).map((event) => event.tick);
+check("edited lyric line keeps vocal note ticks", editedLyricTicks.join(",") === "0,48,96", editedLyricTicks);
+const offsetIniChart = createEmptyChart();
+offsetIniChart.meta.offset = 0.25;
+const offsetIni = writeSongIni(offsetIniChart, 120);
+check(
+  "song.ini writes delay for games",
+  /(^|\n)delay = 250(\n|$)/.test(offsetIni) && /(^|\n)offset = 250(\n|$)/.test(offsetIni) && parseSongIni(offsetIni).offsetMs === 250,
+  offsetIni,
+);
+check(
+  "song.ini delay reads negative values and falls back to offset",
+  parseSongIni("[Song]\ndelay = -120\n").offsetMs === -120 &&
+    parseSongIni("[Song]\noffset = 300\n").offsetMs === 300 &&
+    parseSongIni("[Song]\ndelay = 200\noffset = 300\n").offsetMs === 200 &&
+    parseSongIni("[Song]\ndelay = 0\noffset = 175\n").offsetMs === 175,
+);
+const backedEvents = buildVocalTrackEvents(
+  [
+    { id: uid("e"), tick: 0, text: "phrase_start" },
+    { id: uid("e"), tick: 0, text: "lyric slave$" },
+    { id: uid("e"), tick: 192, text: "lyric two" },
+    { id: uid("e"), tick: 384, text: "phrase_end" },
+  ],
+  [
+    { id: uid(), tick: 0, type: 24, length: 96, slide: true },
+    { id: uid(), tick: 192, type: 26, length: 96 },
+  ],
+  { resolution: 192 },
+);
+const backedChart = createEmptyChart();
+backedChart.tracks = backedChart.tracks.map((track) => ({ ...track, notes: [], events: [] }));
+backedChart.events = backedEvents;
+const backedVox = ensureTrack(backedChart, "vocals", "Expert");
+backedVox.notes = [
+  { id: uid(), tick: 0, type: 24, length: 96, slide: true },
+  { id: uid(), tick: 192, type: 26, length: 96 },
+];
+const backedOut = parseMidi(writeMidi(backedChart));
+const backedOutTexts = (backedOut.tracks.find((track) => track.name === "PART VOCALS")?.texts ?? []).filter((event) => event.kind === "lyric");
+check(
+  "export puts the slide mark before trailing lyric symbols",
+  backedOutTexts.some((event) => event.text === "slave+$"),
+  backedOutTexts.map((event) => `${event.tick}:${event.text}`),
 );
 
 console.log("\n[audio auto align]");

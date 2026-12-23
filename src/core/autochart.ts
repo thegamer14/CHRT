@@ -193,6 +193,7 @@ export function autoChartTrackSet(
           name: piece.name || `Track ${track.index + 1}`,
           notes: part.notes,
           events: part.events,
+          harmonySlot: harmonySlotForName(piece.name),
           order,
         });
         added += 1;
@@ -216,7 +217,8 @@ export function autoChartTrackSet(
       );
       const parts: CollectedVocalPart[] = [];
       for (const part of ranked) {
-        if (parts.some((existing) => isDuplicateVocalPart(existing, part))) {
+        const duplicate = parts.some((existing) => isDuplicateVocalPart(existing, part));
+        if (duplicate) {
           skipped.push({
             instrument: "vocals",
             reason: `"${part.name}" repeats another vocal part and was skipped`,
@@ -225,14 +227,14 @@ export function autoChartTrackSet(
         }
         parts.push(part);
       }
-      const usable = parts.slice(0, 3);
-      for (const extra of parts.slice(3)) {
+      const assembled = assembleVocalEntries(parts, options.resolution);
+      tracks.push(...assembled.entries);
+      for (const name of assembled.leftOut) {
         skipped.push({
           instrument: "vocals",
-          reason: `"${extra.name}" was left out — harmonies use at most three parts (HARM1–HARM3)`,
+          reason: `"${name}" was left out — harmonies use at most three parts (HARM1–HARM3)`,
         });
       }
-      tracks.push(...assembleVocalEntries(usable));
     }
   }
 
@@ -306,6 +308,7 @@ interface CollectedVocalPart {
   name: string;
   notes: Note[];
   events: ChartEvent[];
+  harmonySlot: number | null;
   order: number;
 }
 
@@ -488,10 +491,222 @@ function eventsFromSpansAndWords(spans: PhraseSpan[], words: VocalWord[]): Chart
   return sortChartEventList(events);
 }
 
-function lyricOnlyEvents(words: VocalWord[]): ChartEvent[] {
-  return sortChartEventList(
-    words.map((word) => ({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` })),
+const LYRIC_SYMBOLS = "+#^*%$/";
+
+export function splitSlideMarkup(text: string): { slide: boolean; text: string } {
+  let start = text.length;
+  while (start > 0 && LYRIC_SYMBOLS.includes(text[start - 1])) start -= 1;
+  const tail = text.slice(start);
+  if (!tail.includes("+")) return { slide: false, text };
+  return { slide: true, text: `${text.slice(0, start)}${tail.replace("+", "")}` };
+}
+
+function hasVisibleLyric(text: string): boolean {
+  return text.replace(/[+#^*%$/§_]/g, "").trim().length > 0;
+}
+
+export function hiddenWord(text: string): string {
+  return text.endsWith("$") ? text : `${text}$`;
+}
+
+export interface AlignedVocalWords {
+  words: VocalWord[];
+  moves: Map<number, number>;
+}
+
+export function alignVocalWords(
+  notes: Note[],
+  words: VocalWord[],
+  snap = true,
+): AlignedVocalWords {
+  const sortedNotes = [...new Set(notes.map((note) => Math.max(0, Math.round(note.tick))))].sort(
+    (a, b) => a - b,
   );
+  const deduped: VocalWord[] = [];
+  const seenTicks = new Set<number>();
+  for (const word of [...words].sort((a, b) => a.tick - b.tick)) {
+    const tick = Math.max(0, Math.round(word.tick));
+    const text = word.text.trim();
+    if (!text || seenTicks.has(tick)) continue;
+    seenTicks.add(tick);
+    deduped.push({ tick, text });
+  }
+  const moves = new Map<number, number>();
+  if (!sortedNotes.length || !deduped.length) {
+    for (const word of deduped) moves.set(word.tick, word.tick);
+    return { words: deduped, moves };
+  }
+  const noteSet = new Set(sortedNotes);
+  const assigned = new Map<number, string>();
+  const leftover: VocalWord[] = [];
+  for (const word of deduped) {
+    if (noteSet.has(word.tick) && !assigned.has(word.tick)) {
+      assigned.set(word.tick, word.text);
+      moves.set(word.tick, word.tick);
+    } else {
+      leftover.push(word);
+    }
+  }
+  if (leftover.length && snap) {
+    const unclaimed = sortedNotes.filter((tick) => !assigned.has(tick));
+    if (assigned.size === 0 && deduped.length === sortedNotes.length && unclaimed.length === deduped.length) {
+      deduped.forEach((word, index) => {
+        const target = sortedNotes[index];
+        assigned.set(target, word.text);
+        moves.set(word.tick, target);
+      });
+    } else {
+      let cursor = 0;
+      for (const word of leftover) {
+        let bestIndex = -1;
+        let bestDistance = Infinity;
+        for (let i = cursor; i < unclaimed.length; i++) {
+          const tick = unclaimed[i];
+          const distance = Math.abs(tick - word.tick);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = i;
+          }
+          if (tick > word.tick && distance > bestDistance) break;
+        }
+        if (bestIndex < 0) break;
+        const target = unclaimed[bestIndex];
+        assigned.set(target, word.text);
+        moves.set(word.tick, target);
+        unclaimed.splice(bestIndex, 1);
+        cursor = Math.max(0, Math.min(bestIndex, unclaimed.length));
+      }
+    }
+  }
+  const out = [...assigned.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([tick, text]) => ({ tick, text }));
+  return { words: out, moves };
+}
+
+function spansWithCoverage(
+  spans: PhraseSpan[],
+  points: { tick: number; end: number }[],
+  resolution: number,
+): PhraseSpan[] {
+  const merged = mergePhraseSpans(spans);
+  const covered = (tick: number) => merged.some((span) => tick >= span.start && tick < span.end);
+  const uncovered = points
+    .map((point) => ({
+      tick: Math.max(0, Math.round(point.tick)),
+      end: Math.max(1, Math.round(point.end)),
+    }))
+    .filter((point) => !covered(point.tick))
+    .sort((a, b) => a.tick - b.tick || a.end - b.end);
+  if (!uncovered.length) return merged;
+  const gap = Math.max(1, Math.round(resolution));
+  const added: PhraseSpan[] = [];
+  let start = uncovered[0].tick;
+  let lastTick = uncovered[0].tick;
+  let end = uncovered[0].tick + uncovered[0].end;
+  const flush = () => {
+    added.push({ start, end: Math.max(start + 1, end) });
+  };
+  for (let i = 1; i < uncovered.length; i++) {
+    const point = uncovered[i];
+    if (point.tick - lastTick > gap) {
+      flush();
+      start = point.tick;
+      end = point.tick + point.end;
+    } else {
+      end = Math.max(end, point.tick + point.end);
+    }
+    lastTick = point.tick;
+  }
+  flush();
+  return mergePhraseSpans([...merged, ...added]);
+}
+
+export interface VocalTrackEventOptions {
+  resolution: number;
+  extraSpans?: PhraseSpan[];
+  coverNotes?: Note[];
+  dropTicks?: Set<number>;
+  onlyTicks?: Set<number>;
+  hiddenTicks?: Set<number>;
+  fillWords?: VocalWord[];
+  snap?: boolean;
+  phrases?: boolean;
+}
+
+export function buildVocalTrackEvents(
+  source: ChartEvent[],
+  notes: Note[],
+  options: VocalTrackEventOptions,
+): ChartEvent[] {
+  const resolution = Math.max(1, Math.round(options.resolution));
+  const noteTicks = new Set(notes.map((note) => Math.max(0, Math.round(note.tick))));
+  let words = lyricWordsFromEvents(source);
+  if (options.dropTicks?.size) {
+    const dropTicks = options.dropTicks;
+    words = words.filter((word) => !dropTicks.has(word.tick) || noteTicks.has(word.tick));
+  }
+  if (options.onlyTicks?.size) {
+    const onlyTicks = options.onlyTicks;
+    words = words.filter((word) => onlyTicks.has(word.tick));
+  }
+  if (notes.length) {
+    words = alignVocalWords(notes, words, options.snap !== false).words;
+  } else {
+    words = alignVocalWords([], words, false).words;
+  }
+  if (options.hiddenTicks?.size) {
+    const hiddenTicks = options.hiddenTicks;
+    words = words.map((word) =>
+      hiddenTicks.has(word.tick) ? { tick: word.tick, text: hiddenWord(word.text) } : word,
+    );
+  }
+  if (options.fillWords?.length && noteTicks.size) {
+    const byTick = new Map(words.map((word) => [word.tick, word.text]));
+    for (const word of options.fillWords) {
+      const tick = Math.max(0, Math.round(word.tick));
+      const text = word.text.trim();
+      if (!text || !noteTicks.has(tick) || byTick.has(tick)) continue;
+      byTick.set(tick, text);
+    }
+    words = [...byTick.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([tick, text]) => ({ tick, text }));
+  }
+  if (options.phrases === false) {
+    return sortChartEventList(
+      words.map((word) => ({ id: uid("e"), tick: word.tick, text: `lyric ${word.text}` })),
+    );
+  }
+  const spans = mergePhraseSpans([...phraseSpansFromEvents(source), ...(options.extraSpans ?? [])]);
+  const points: { tick: number; end: number }[] = [];
+  for (const note of notes) {
+    points.push({
+      tick: Math.max(0, Math.round(note.tick)),
+      end: Math.max(1, Math.round(note.length)),
+    });
+  }
+  for (const note of options.coverNotes ?? []) {
+    points.push({
+      tick: Math.max(0, Math.round(note.tick)),
+      end: Math.max(1, Math.round(note.length)),
+    });
+  }
+  for (const word of words) {
+    points.push({ tick: word.tick, end: Math.max(1, Math.round(resolution / 4)) });
+  }
+  return eventsFromSpansAndWords(spansWithCoverage(spans, points, resolution), words);
+}
+
+function reassignSlides(notes: Note[], rawSlides: Set<number>, moves: Map<number, number>): void {
+  const slideTicks = new Set<number>();
+  for (const tick of rawSlides) {
+    const target = moves.get(tick);
+    slideTicks.add(target != null ? target : tick);
+  }
+  for (const note of notes) {
+    if (slideTicks.has(note.tick)) note.slide = true;
+  }
 }
 
 function phraseSpansFromMidiNotes(track: MidiTrack, scale: number): PhraseSpan[] {
@@ -539,23 +754,29 @@ export function vocalPartFromTrack(track: MidiTrack, ppq: number, resolution: nu
     nextByType.set(note.type, note.tick);
   }
 
-  const slideTicks = new Set<number>();
-  const wordByTick = new Map<number, VocalWord>();
+  const rawSlides = new Set<number>();
+  const rawWords: VocalWord[] = [];
+  const seenTicks = new Set<number>();
   for (const event of midiTrackLyrics(track)) {
-    let text = event.text.trim();
-    if (!text) continue;
+    const raw = event.text.trim();
+    if (!raw) continue;
     const tick = Math.max(0, Math.round(event.tick * scale));
-    if (text.endsWith("+")) {
-      slideTicks.add(tick);
-      text = text.slice(0, -1).trim();
-    }
-    if (!text) continue;
-    if (!wordByTick.has(tick)) wordByTick.set(tick, { tick, text });
+    if (seenTicks.has(tick)) continue;
+    seenTicks.add(tick);
+    const parsed = splitSlideMarkup(raw);
+    if (parsed.slide) rawSlides.add(tick);
+    const text = parsed.text.trim();
+    if (!hasVisibleLyric(text)) continue;
+    rawWords.push({ tick, text });
   }
-  for (const note of notes) {
-    if (slideTicks.has(note.tick)) note.slide = true;
+  let words = [...rawWords].sort((a, b) => a.tick - b.tick);
+  if (notes.length && words.length) {
+    const aligned = alignVocalWords(notes, words);
+    words = aligned.words;
+    reassignSlides(notes, rawSlides, aligned.moves);
+  } else {
+    reassignSlides(notes, rawSlides, new Map());
   }
-  const words = [...wordByTick.values()].sort((a, b) => a.tick - b.tick);
 
   const spans: PhraseSpan[] = phraseSpansFromMidiNotes(track, scale);
   let current = mergePhraseSpans(spans);
@@ -678,7 +899,7 @@ function isDuplicateVocalPart(a: CollectedVocalPart, b: CollectedVocalPart): boo
       new Set(a.notes.map((note) => `${note.tick}:${note.type}`)),
       new Set(b.notes.map((note) => `${note.tick}:${note.type}`)),
     );
-    if (noteRatio < 0.8) return false;
+    if (noteRatio < 1) return false;
     const aWords = lyricWordsFromEvents(a.events);
     const bWords = lyricWordsFromEvents(b.events);
     if (aWords.length && bWords.length) {
@@ -686,7 +907,7 @@ function isDuplicateVocalPart(a: CollectedVocalPart, b: CollectedVocalPart): boo
         new Set(aWords.map((word) => `${word.tick}:${word.text}`)),
         new Set(bWords.map((word) => `${word.tick}:${word.text}`)),
       );
-      if (lyricRatio < 0.6) return false;
+      if (lyricRatio < 1) return false;
     }
     return true;
   }
@@ -698,83 +919,137 @@ function isDuplicateVocalPart(a: CollectedVocalPart, b: CollectedVocalPart): boo
       overlapRatio(
         new Set(aWords.map((word) => `${word.tick}:${word.text}`)),
         new Set(bWords.map((word) => `${word.tick}:${word.text}`)),
-      ) >= 0.8
+      ) >= 1
     );
   }
   return false;
 }
 
-function assembleVocalEntries(parts: CollectedVocalPart[]): AutoChartTrackSetResult["tracks"] {
-  if (!parts.length) return [];
+function harmonySlotForName(name: string): number | null {
+  const match = /^\s*(?:part\s+)?harm(?:ony)?\s*([1-3])\s*$/i.exec(name);
+  return match ? Number.parseInt(match[1], 10) : null;
+}
+
+function assembleVocalEntries(
+  parts: CollectedVocalPart[],
+  resolution: number,
+): { entries: AutoChartTrackSetResult["tracks"]; leftOut: string[] } {
+  if (!parts.length) return { entries: [], leftOut: [] };
   const cloneNotes = (notes: Note[]): Note[] => notes.map((note) => ({ ...note, id: uid() }));
-  const cloneEvents = (events: ChartEvent[]): ChartEvent[] =>
-    events.map((event) => ({ ...event, id: uid("e") }));
-  const lead = parts[0];
+  const lead =
+    parts.find((part) => part.harmonySlot == null) ??
+    parts.find((part) => part.harmonySlot === 1) ??
+    parts[0];
+  const leadSlot = lead.harmonySlot;
+  const explicit = new Map<number, CollectedVocalPart>();
+  const extras: CollectedVocalPart[] = [];
+  for (const part of parts) {
+    if (part === lead) continue;
+    const slot = part.harmonySlot;
+    if (slot != null && slot >= 1 && slot <= 3 && slot !== leadSlot && !explicit.has(slot)) {
+      explicit.set(slot, part);
+    } else {
+      extras.push(part);
+    }
+  }
+  const slot1 = explicit.get(1) ?? null;
+  const slot2 = explicit.get(2) ?? extras.shift() ?? null;
+  const slot3 = explicit.get(3) ?? extras.shift() ?? null;
+  const leftOut = extras.map((part) => part.name);
+
   const leadSplit = splitOverlappingVocalNotes(lead.notes);
   const leadNotes = leadSplit.notes;
   const movedFromLead = leadSplit.moved;
-  const extra = parts.slice(1, 3);
+  const leadTicks = new Set(leadNotes.map((note) => Math.round(note.tick)));
+  const movedTicks = new Set(movedFromLead.map((note) => Math.round(note.tick)));
+  const movedOnlyTicks = new Set([...movedTicks].filter((tick) => !leadTicks.has(tick)));
+  const leadWords = lyricWordsFromEvents(lead.events);
+  const movedWords = leadWords
+    .filter((word) => movedTicks.has(Math.round(word.tick)))
+    .map((word) => ({
+      tick: Math.round(word.tick),
+      text: leadTicks.has(Math.round(word.tick)) ? hiddenWord(word.text) : word.text,
+    }));
+  const harm1Notes = slot1 ? splitOverlappingVocalNotes(slot1.notes).notes : leadNotes;
+  const harm2Split = splitOverlappingVocalNotes(mergeVocalNotes(slot2?.notes ?? [], movedFromLead));
+  const harm2Notes = harm2Split.notes;
+  const harm3Split = splitOverlappingVocalNotes(mergeVocalNotes(slot3?.notes ?? [], harm2Split.moved));
+  const harm3Notes = harm3Split.notes;
+  const hasHarmony =
+    Boolean(slot1 || slot2 || slot3) ||
+    movedFromLead.length > 0 ||
+    harm2Notes.length > 0 ||
+    harm3Notes.length > 0;
+  const leadEvents = buildVocalTrackEvents(lead.events, leadNotes, {
+    resolution,
+    dropTicks: movedOnlyTicks,
+  });
   const entries: AutoChartTrackSetResult["tracks"] = [
     {
       instrument: "vocals",
       notes: cloneNotes(leadNotes),
-      events: lead.events,
+      events: leadEvents,
       trackName: lead.name,
     },
   ];
-  if (!extra.length && !movedFromLead.length) return entries;
+  if (!hasHarmony) return { entries, leftOut };
 
-  const leadWords = lyricWordsFromEvents(lead.events);
-  const harmSpans = mergePhraseSpans(
-    [lead.events, ...extra.map((part) => part.events)].flatMap((events) =>
+  const allSpans = mergePhraseSpans(
+    [lead.events, slot1?.events ?? [], slot2?.events ?? [], slot3?.events ?? []].flatMap((events) =>
       phraseSpansFromEvents(events),
     ),
   );
+  const harm1Events = buildVocalTrackEvents(slot1 ? slot1.events : lead.events, harm1Notes, {
+    resolution,
+    dropTicks: slot1 ? undefined : movedOnlyTicks,
+    extraSpans: allSpans,
+    coverNotes: [...harm2Notes, ...harm3Notes],
+    fillWords: slot1 ? leadWords : undefined,
+  });
   entries.push({
     instrument: "harm1",
-    notes: cloneNotes(leadNotes),
-    events: eventsFromSpansAndWords(harmSpans, leadWords),
-    trackName: lead.name,
+    notes: cloneNotes(harm1Notes),
+    events: harm1Events,
+    trackName: slot1?.name ?? lead.name,
   });
 
-  const firstHarmony = extra[0];
-  const secondHarmony = extra[1];
-  const harm2Split = splitOverlappingVocalNotes(
-    mergeVocalNotes(firstHarmony?.notes ?? [], movedFromLead),
-  );
-  const harm2Events = firstHarmony
-    ? eventsFromSpansAndWords(
-        mergePhraseSpans(
-          [firstHarmony.events, ...(secondHarmony ? [secondHarmony.events] : [])].flatMap((events) =>
-            phraseSpansFromEvents(events),
-          ),
-        ),
-        lyricWordsFromEvents(firstHarmony.events),
-      )
-    : cloneEvents(lead.events);
-  if (harm2Split.notes.length || harm2Events.length) {
+  const harm2Events = buildVocalTrackEvents(slot2 ? slot2.events : [], harm2Notes, {
+    resolution,
+    extraSpans: allSpans,
+    coverNotes: harm3Notes,
+    onlyTicks: slot2 ? undefined : movedOnlyTicks,
+    fillWords: movedWords,
+  });
+  if (harm2Notes.length || (slot2 && harm2Events.length) || movedOnlyTicks.size > 0) {
     entries.push({
       instrument: "harm2",
-      notes: cloneNotes(harm2Split.notes),
+      notes: cloneNotes(harm2Notes),
       events: harm2Events,
-      trackName: firstHarmony?.name ?? lead.name,
+      trackName: slot2?.name ?? lead.name,
     });
   }
 
-  const harm3Split = splitOverlappingVocalNotes(
-    mergeVocalNotes(secondHarmony?.notes ?? [], harm2Split.moved),
-  );
-  if (secondHarmony || harm3Split.notes.length) {
+  const harm3Ticks = new Set(harm3Notes.map((note) => Math.round(note.tick)));
+  const harm3Fill =
+    !slot3 && harm3Notes.length
+      ? lyricWordsFromEvents(harm2Events)
+          .filter((word) => harm3Ticks.has(Math.round(word.tick)))
+          .map((word) => ({ tick: Math.round(word.tick), text: hiddenWord(word.text) }))
+      : undefined;
+  const harm3Events = buildVocalTrackEvents(slot3 ? slot3.events : [], harm3Notes, {
+    resolution,
+    phrases: false,
+    fillWords: harm3Fill,
+  });
+  if (slot3 || harm3Split.notes.length) {
     entries.push({
       instrument: "harm3",
-      notes: cloneNotes(harm3Split.notes),
-      events: secondHarmony
-        ? lyricOnlyEvents(lyricWordsFromEvents(secondHarmony.events))
-        : cloneEvents(lead.events),
-      trackName: secondHarmony?.name ?? lead.name,
+      notes: cloneNotes(harm3Notes),
+      events: harm3Events,
+      trackName: slot3?.name ?? lead.name,
     });
   }
-  return entries;
+  return { entries, leftOut };
 }
 
 function spreadTabChord(voices: Voice[], rawLanes: number[], maxLane: number): number[] {
@@ -882,7 +1157,15 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   if (isVocals) {
     const part = vocalPartFromTrack(chosen, file.ppq, resolution);
     const fallback = part.lyricEvents === 0 ? fileLyrics(file, resolution) : { events: [], words: 0 };
-    const events = fallback.words > 0 ? fallback.events : part.events;
+    const events =
+      fallback.words > 0
+        ? part.notes.length
+          ? buildVocalTrackEvents(fallback.events, part.notes, {
+              resolution,
+              extraSpans: phraseSpansFromEvents(part.events),
+            })
+          : fallback.events
+        : part.events;
     const lyricEvents = part.lyricEvents > 0 ? part.lyricEvents : fallback.words;
     if (!part.notes.length && !events.length) {
       throw new Error(`"${trackName}" has no vocal notes or lyrics to convert to vocals.`);

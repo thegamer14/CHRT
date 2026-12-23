@@ -55,9 +55,11 @@ export function parseSongIni(text: string): SongIni {
     if (value != null) difficulty[key] = Number.parseInt(value, 10);
   }
 
+  const delayValue = get("delay") != null ? Number.parseFloat(get("delay") ?? "") : Number.NaN;
+
   return {
     meta,
-    offsetMs: num("offset", 0),
+    offsetMs: Number.isFinite(delayValue) && delayValue !== 0 ? delayValue : num("offset", 0),
     previewStartMs: num("preview_start_time", 0),
     songLengthMs: num("song_length", 0),
     difficulty,
@@ -116,7 +118,9 @@ export function writeSongIni(chart: Chart, songLengthSeconds: number): string {
   );
   push("diff_vocals_harm", harmonyCharted ? 0 : -1);
 
-  push("offset", Math.round(chart.meta.offset * 1000));
+  const offsetMs = Math.round(chart.meta.offset * 1000);
+  push("delay", offsetMs);
+  push("offset", offsetMs);
   push("song_length", Math.round(songLengthSeconds * 1000));
   push("preview_start_time", Math.round(chart.meta.previewStart * 1000));
   push("icon", "guitar");

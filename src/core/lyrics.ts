@@ -1,4 +1,4 @@
-import { sortNotes, uid, type Chart, type ChartEvent } from "./types";
+import { isVocalPartInstrument, sortNotes, uid, type Chart, type ChartEvent } from "./types";
 
 export type PhraseMarker = "start" | "end" | null;
 
@@ -148,6 +148,18 @@ export function writeLyricLines(chart: Chart, lines: LyricLineInput[]): void {
   sortChartEvents(chart);
 }
 
+function vocalNoteTicksInRange(chart: Chart, startTick: number, endTick: number): number[] {
+  const ticks = new Set<number>();
+  for (const track of chart.tracks) {
+    if (!isVocalPartInstrument(track.instrument)) continue;
+    for (const note of track.notes) {
+      const at = Math.round(note.tick);
+      if (at >= startTick && at <= endTick) ticks.add(at);
+    }
+  }
+  return [...ticks].sort((a, b) => a - b);
+}
+
 export function setLyricLineText(chart: Chart, line: LyricLine, text: string): void {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const spanStart = line.startTick;
@@ -157,8 +169,16 @@ export function setLyricLineText(chart: Chart, line: LyricLine, text: string): v
   chart.events = chart.events.filter((event) => !removed.has(event.id));
 
   const count = words.length;
+  const slotTicks = vocalNoteTicksInRange(chart, spanStart, spanEnd);
+  const keepExisting = count === line.words.length && count > 0;
   words.forEach((word, index) => {
-    const tick = count <= 1 ? spanStart : Math.round(spanStart + ((spanEnd - spanStart) * index) / count);
+    const tick = keepExisting
+      ? line.words[index].tick
+      : slotTicks.length === count
+        ? slotTicks[index]
+        : count <= 1
+          ? spanStart
+          : Math.round(spanStart + ((spanEnd - spanStart) * index) / count);
     const trailing = index === count - 1 ? "" : " ";
     chart.events.push({ id: uid("e"), tick, text: `lyric ${word}${trailing}` });
   });
@@ -169,8 +189,12 @@ export function addLyricLine(chart: Chart, tick: number, text: string, lengthTic
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return;
   chart.events.push({ id: uid("e"), tick, text: "phrase_start" });
+  const slotTicks = vocalNoteTicksInRange(chart, tick, tick + lengthTicks);
   words.forEach((word, index) => {
-    const at = tick + Math.round((lengthTicks * index) / words.length);
+    const at =
+      slotTicks.length === words.length
+        ? slotTicks[index]
+        : tick + Math.round((lengthTicks * index) / words.length);
     chart.events.push({
       id: uid("e"),
       tick: at,

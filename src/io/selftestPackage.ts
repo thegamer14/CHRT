@@ -1,5 +1,5 @@
 import { createEmptyChart, ensureTrack, uid } from "../core/types";
-import { buildSongZip, filterChartInstruments, readSongZip } from "./package";
+import { applyIni, buildSongZip, filterChartInstruments, readSongZip } from "./package";
 import { isStfsPackage, readSongDta, readStfsPackage } from "./stfs";
 
 let failures = 0;
@@ -54,6 +54,31 @@ const noAudioZip = await buildSongZip({
 const reimported = await readSongZip(new File([noAudioZip], "No Audio.zip"));
 check("chart without audio still imports", reimported.chart.meta.name === "Package Test");
 check("missing audio reported", reimported.audio === null);
+
+console.log("\n[song.ini offset keys]");
+const offsetBase = () => {
+  const value = createEmptyChart();
+  value.meta.offset = 0.25;
+  return value;
+};
+check("delay 0 keeps the chart offset", applyIni(offsetBase(), "[Song]\ndelay = 0\n").meta.offset === 0.25);
+check(
+  "negative delay moves notes earlier",
+  Math.abs(applyIni(offsetBase(), "[Song]\ndelay = -150\n").meta.offset + 0.15) < 1e-9,
+);
+check("old offset key still applies", applyIni(offsetBase(), "[Song]\noffset = 400\n").meta.offset === 0.4);
+const offsetZip = await buildSongZip({
+  chart: offsetBase(),
+  folderName: "Offset Test",
+  audio: null,
+  songLengthSeconds: 90,
+});
+const offsetImport = await readSongZip(new File([offsetZip], "Offset Test.zip"));
+check(
+  "zip export keeps the offset",
+  Math.abs(offsetImport.chart.meta.offset - 0.25) < 1e-9,
+  offsetImport.chart.meta.offset,
+);
 
 console.log("\n[export instrument filter]");
 const guitarOnly = filterChartInstruments(chart, ["guitar"]);

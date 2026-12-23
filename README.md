@@ -149,7 +149,10 @@ automatically and warns if it is switched off.
 
 **Export**
 A zip with `FolderName/notes.chart`, `song.ini` and `song.ogg|mp3|wav`, ready for Clone Hero's
-`Songs` folder. The export dialog is the option panel: uncheck instruments to drop them from the
+`Songs` folder. Stem song folders keep every stem (`song.ogg`, `guitar.ogg`, `rhythm.ogg`,
+`drums.ogg`, `vocals.ogg`, ...) under its own file name, and a single audio file is written as
+`song.<ext>`. CHRT mixes all stems into one track for the waveform, playback and auto align.
+The export dialog is the option panel: uncheck instruments to drop them from the
 chart, the MIDI and the `diff_*` ratings; choose whether the audio and `album.png` go in; and
 optionally add `notes.mid` (Clone Hero loads the MIDI instead of the chart when both are present,
 so it's off by default). `song.ini` writes the chart offset as `delay` (whole milliseconds, as
@@ -167,9 +170,11 @@ Clone Hero and YARG read it) and keeps `offset` for older CHRT files. `notes.cha
   is charted at 130 BPM in a dotted feel may come back as 87, and the BPM field is the place to
   correct that.
 - **Auto align**: with audio loaded, pick a part in the Song tab's Audio sync section and press
-  Auto align. CHRT compares that part's note starts with the audio's mid-band onsets across a
-  ±20 second range and sets the offset to the best match. It keeps the old offset and says so
-  when no clear match is found; use another part or nudge the offset by hand if needed.
+  Auto align. CHRT compares that part's note starts with the song's spectral-flux onsets (FFT,
+  bands up to 6 kHz) across a ±20 second range and sets the offset to the best match. When
+  repeated beats give several near-equal peaks, it keeps the one nearest the current offset. It
+  keeps the old offset and says so when the match is weak or ambiguous; use another part or
+  nudge the offset by hand if needed.
 - **Guide track**: with no audio loaded, playback synthesizes the chart itself with an
   instrument-style sound for every part — plucked electric guitar and bass, electric-piano keys,
   a drum kit (kick, snare, hi-hat, toms, ride and crash from the lane and cymbal flags), a piano

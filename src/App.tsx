@@ -65,15 +65,16 @@ import {
 import { parseProject, loadAutosave, saveAutosave, sanitizeChart, withAllTracks } from "./io/project";
 import {
   applyIni,
+  audioLabel,
   collectZipFiles,
-  isAudioFile,
   isMidiFile,
   isTtmlFile,
-  pickAudioFile,
+  pickSongAudio,
   readSongPackageFiles,
   sanitizeFolderName,
   type ImportedSong,
   type NamedFile,
+  type SongAudio,
 } from "./io/package";
 import { isStfsPackage, readSongDta, readStfsPackage } from "./io/stfs";
 import { TopBar } from "./components/TopBar";
@@ -134,7 +135,7 @@ export default function App() {
   const [follow, setFollow] = useState(true);
   const [projectName, setProjectName] = useState(chart.meta.name || "Untitled");
   const [folderName, setFolderName] = useState(chart.meta.name || "New Song");
-  const [audio, setAudio] = useState<{ blob: Blob; name: string } | null>(null);
+  const [audio, setAudio] = useState<SongAudio | null>(null);
   const [audioVersion, setAudioVersion] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
@@ -148,7 +149,7 @@ export default function App() {
   const [midiScan, setMidiScan] = useState<{
     scan: MidiChartScan;
     fileName: string;
-    audio: { blob: Blob; name: string } | null;
+    audio: SongAudio | null;
     iniText: string | null;
     note: string | null;
   } | null>(null);
@@ -179,11 +180,18 @@ export default function App() {
   const chartRef = useRef(chart);
   chartRef.current = chart;
 
-  const loadAudio = async (blob: Blob, name: string) => {
-    await engine.load(blob, name);
+  const loadAudio = async (source: SongAudio) => {
+    if (source.stems && source.stems.length > 1) {
+      await engine.loadStems(
+        source.stems.map((stem) => stem.blob),
+        source.name,
+      );
+    } else {
+      await engine.load(source.blob, source.name);
+    }
     engine.setVolume(volume);
     engine.setRate(rate);
-    setAudio({ blob, name });
+    setAudio(source);
     setAudioVersion((value) => value + 1);
     setPlaying(false);
   };
@@ -230,7 +238,7 @@ export default function App() {
 
   useEffect(() => {
     const id = window.setTimeout(() => {
-      saveAutosave(chart, audio?.name);
+      saveAutosave(chart, audio ? audioLabel(audio) : undefined);
     }, AUTOSAVE_DELAY);
     return () => window.clearTimeout(id);
   }, [chart, revision, audio]);
@@ -868,7 +876,9 @@ export default function App() {
     setAlignBusy(true);
     try {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
-      const result = estimateChartOffset(monoFromBuffer(buffer), buffer.sampleRate, times);
+      const result = estimateChartOffset(monoFromBuffer(buffer), buffer.sampleRate, times, {
+        preferredOffsetSeconds: chart.meta.offset,
+      });
       if (!result) {
         setToast({ kind: "error", text: "Could not read the audio, or it is too quiet to auto align." });
         return;
@@ -1005,7 +1015,7 @@ export default function App() {
 
     if (imported.audio) {
       try {
-        await loadAudio(imported.audio.blob, imported.audio.name);
+        await loadAudio(imported.audio);
       } catch {
         setImportError(
           "The chart loaded, but the audio could not be decoded. Try re-importing an .ogg, .mp3 or .wav.",
@@ -1022,7 +1032,7 @@ export default function App() {
       kind: "info",
       text:
         `Loaded "${imported.chart.meta.name || imported.folderName}"` +
-        `${imported.audio ? ` with ${imported.audio.name}` : " (no audio)"}.` +
+        `${imported.audio ? ` with ${audioLabel(imported.audio)}` : " (no audio)"}.` +
         (imported.warnings.length
           ? ` ${imported.warnings.length} import warning${imported.warnings.length === 1 ? "" : "s"} — see the import dialog.`
           : ""),
@@ -1033,15 +1043,13 @@ export default function App() {
     const buffer = await file.blob.arrayBuffer();
     const midiFile = parseMidi(buffer);
     const scan = scanMidiForChart(midiFile);
-    const audioFile = pickAudioFile(all);
+    const audio = pickSongAudio(all);
     const iniFile = all.find((candidate) => /(^|\/)song\.ini$/i.test(candidate.path));
     const iniText = iniFile ? await iniFile.blob.text() : null;
     setMidiScan({
       scan,
       fileName: file.path.split("/").pop() ?? "notes.mid",
-      audio: audioFile
-        ? { blob: audioFile.blob, name: audioFile.path.split("/").pop() ?? "audio" }
-        : null,
+      audio,
       iniText,
       note: null,
     });
@@ -1276,7 +1284,7 @@ export default function App() {
       );
     }
 
-    const audioFile = pickAudioFile(all);
+    const audio = pickSongAudio(all);
     const iniFile = all.find((candidate) => /(^|\/)song\.ini$/i.test(candidate.path));
     let iniText: string | null = null;
     if (iniFile) {
@@ -1290,11 +1298,11 @@ export default function App() {
         (entry) => `Skipped ${INSTRUMENTS[entry.instrument].name}: ${entry.reason}`,
       ),
     ];
-    const audioName = audioFile ? audioFile.path.split("/").pop() ?? "audio" : null;
+    const audioName = audio ? audioLabel(audio) : null;
     await loadImported({
       chart: withAllTracks(chart),
       warnings,
-      audio: audioFile && audioName ? { blob: audioFile.blob, name: audioName } : null,
+      audio,
       iniText,
       folderName: sanitizeFolderName(chart.meta.name),
       sourceLabel: file.path.split("/").pop() ?? "score",
@@ -1400,14 +1408,14 @@ export default function App() {
         return;
       }
 
-      const audioFile = files.find((file) => isAudioFile(file.path));
-      if (audioFile) {
-        await loadAudio(audioFile.blob, audioFile.path.split("/").pop() ?? "audio");
+      const audioSource = pickSongAudio(files);
+      if (audioSource) {
+        await loadAudio(audioSource);
         setWelcomeDismissed(true);
         setDialog(null);
         setToast({
           kind: "info",
-          text: `Audio loaded: ${engine.name} (${engine.duration.toFixed(1)}s). Set the BPM on the Tempo tab to get a beat grid.`,
+          text: `Audio loaded: ${audioLabel(audioSource)} (${engine.duration.toFixed(1)}s). Set the BPM on the Tempo tab to get a beat grid.`,
         });
         return;
       }
@@ -1721,7 +1729,7 @@ export default function App() {
         onRedo={history.redo}
         canUndo={history.canUndo}
         canRedo={history.canRedo}
-        audioName={audio?.name ?? ""}
+        audioName={audio ? audioLabel(audio) : ""}
       />
 
       <Toolbar
@@ -1841,7 +1849,7 @@ export default function App() {
           playheadTick={playheadTick}
           selectedNotes={selectedNotes}
           songLength={songLength}
-          audioName={audio?.name ?? ""}
+          audioName={audio ? audioLabel(audio) : ""}
           onMetaChange={updateMeta}
           onOffsetChangeMs={(ms) => updateMeta({ offset: ms / 1000 })}
           onAutoAlign={(target) => void autoAlignChart(target)}
@@ -1923,7 +1931,7 @@ export default function App() {
         <MidiImportDialog
           scan={midiScan.scan}
           fileName={midiScan.fileName}
-          audioName={midiScan.audio?.name ?? ""}
+          audioName={audioLabel(midiScan.audio)}
           busy={midiBusy}
           onClose={() => {
             setDialog(null);

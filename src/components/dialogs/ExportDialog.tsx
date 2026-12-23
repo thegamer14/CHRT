@@ -5,6 +5,7 @@ import { hasLyrics, isLyricEvent } from "../../core/lyrics";
 import { writeMidi } from "../../core/midiWrite";
 import { isDesktop, revealSavedFile } from "../../desktop";
 import {
+  audioExportName,
   audioExtension,
   buildChartFile,
   buildIniFile,
@@ -13,6 +14,7 @@ import {
   downloadText,
   filterChartInstruments,
   sanitizeFolderName,
+  type SongAudio,
 } from "../../io/package";
 import { Button, Field, Modal } from "../ui";
 
@@ -34,7 +36,7 @@ export function ExportDialog({
   chart: Chart;
   folderName: string;
   onFolderNameChange(name: string): void;
-  audio: { blob: Blob; name: string } | null;
+  audio: SongAudio | null;
   cover: { blob: Blob; url: string; name: string } | null;
   songLength: number;
   onClose(): void;
@@ -81,12 +83,14 @@ export function ExportDialog({
 
   const audioForExport = includeAudio ? audio : null;
   const coverForExport = includeArt ? cover : null;
+  const stemmed = Boolean(audio && audio.stems && audio.stems.length > 1);
+  const audioSummary = audio
+    ? stemmed
+      ? `${audio.stems!.length} stems`
+      : `song.${audioExtension(audio.name)}`
+    : "song.ogg";
   const chartText = useMemo(
-    () =>
-      buildChartFile(
-        exportChart,
-        audioForExport ? `song.${audioExtension(audioForExport.name)}` : "song.ogg",
-      ),
+    () => buildChartFile(exportChart, audioExportName(audioForExport)),
     [exportChart, audioForExport],
   );
   const iniText = useMemo(() => buildIniFile(exportChart, songLength), [exportChart, songLength]);
@@ -206,7 +210,7 @@ export function ExportDialog({
                 onChange={(event) => setIncludeAudio(event.target.checked)}
               />
               <span>
-                Song audio <span className="muted">(song.{audio ? audioExtension(audio.name) : "ogg"})</span>
+                Song audio <span className="muted">({audioSummary})</span>
               </span>
             </label>
             <label className={`check-row ${cover ? "" : "is-muted"}`}>
@@ -259,14 +263,20 @@ export function ExportDialog({
                 <span className="file-size">{formatBytes(coverForExport.blob.size)}</span>
               </li>
             )}
-            {includeAudio && (
-              <li>
-                <span className="file-name">
-                  {audio ? `song.${audioExtension(audio.name)}` : "song.ogg (missing)"}
-                </span>
-                <span className="file-size">{audio ? formatBytes(audio.blob.size) : "—"}</span>
-              </li>
-            )}
+            {includeAudio &&
+              (stemmed && audio?.stems ? (
+                audio.stems.map((stem) => (
+                  <li key={stem.name}>
+                    <span className="file-name">{stem.name}</span>
+                    <span className="file-size">{formatBytes(stem.blob.size)}</span>
+                  </li>
+                ))
+              ) : (
+                <li>
+                  <span className="file-name">{audio ? audioExportName(audio) : "song.ogg (missing)"}</span>
+                  <span className="file-size">{audio ? formatBytes(audio.blob.size) : "—"}</span>
+                </li>
+              ))}
           </ul>
 
           <div className="button-row wrap">

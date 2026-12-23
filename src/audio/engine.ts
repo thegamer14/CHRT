@@ -37,16 +37,52 @@ export class AudioEngine {
     return this.ctx;
   }
 
-  async load(blob: Blob, name: string): Promise<void> {
-    const ctx = this.context();
-    const arrayBuffer = await blob.arrayBuffer();
-    const buffer = await ctx.decodeAudioData(arrayBuffer);
+  private applyBuffer(buffer: AudioBuffer, name: string): void {
     this.buffer = buffer;
     this.duration = buffer.duration;
     this.name = name;
     this.peaks = buildPeaks(buffer);
     this.startOffset = 0;
     this.playing = false;
+  }
+
+  async load(blob: Blob, name: string): Promise<void> {
+    const ctx = this.context();
+    const arrayBuffer = await blob.arrayBuffer();
+    const buffer = await ctx.decodeAudioData(arrayBuffer);
+    this.applyBuffer(buffer, name);
+  }
+
+  async loadStems(blobs: Blob[], name: string): Promise<void> {
+    const ctx = this.context();
+    if (!blobs.length) throw new Error("No audio files to load.");
+    const channels = 2;
+    const mixedChannels: Float32Array[] = [];
+    let length = 0;
+    let sampleRate = 0;
+    for (const blob of blobs) {
+      const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+      if (!sampleRate) {
+        sampleRate = buffer.sampleRate;
+        length = buffer.length;
+        for (let ch = 0; ch < channels; ch++) mixedChannels.push(new Float32Array(length));
+      } else if (buffer.length > length) {
+        for (let ch = 0; ch < channels; ch++) {
+          const grown = new Float32Array(buffer.length);
+          grown.set(mixedChannels[ch]);
+          mixedChannels[ch] = grown;
+        }
+        length = buffer.length;
+      }
+      for (let ch = 0; ch < channels; ch++) {
+        const source = buffer.getChannelData(Math.min(ch, buffer.numberOfChannels - 1));
+        const target = mixedChannels[ch];
+        for (let i = 0; i < source.length; i++) target[i] += source[i];
+      }
+    }
+    const mixed = ctx.createBuffer(channels, length, sampleRate);
+    for (let ch = 0; ch < channels; ch++) mixed.getChannelData(ch).set(mixedChannels[ch]);
+    this.applyBuffer(mixed, name);
   }
 
   async resume(): Promise<void> {

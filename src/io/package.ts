@@ -16,10 +16,19 @@ export interface NamedFile {
   blob: Blob;
 }
 
+export interface AudioClip {
+  blob: Blob;
+  name: string;
+}
+
+export interface SongAudio extends AudioClip {
+  stems: AudioClip[] | null;
+}
+
 export interface ImportedSong {
   chart: Chart;
   warnings: string[];
-  audio: { blob: Blob; name: string } | null;
+  audio: SongAudio | null;
   iniText: string | null;
   folderName: string;
   sourceLabel: string;
@@ -47,9 +56,6 @@ export function isTtmlFile(path: string): boolean {
   return /(^|\.)ttml$/i.test(extension(path)) || extension(path) === "xml";
 }
 
-export function pickAudioFile(files: NamedFile[]): NamedFile | null {
-  return pickAudio(files);
-}
 
 export function audioExtension(path: string): string {
   const ext = extension(path);
@@ -84,12 +90,99 @@ function folderOf(path: string): string | null {
   return parts.length > 1 ? parts[0] : null;
 }
 
+const STEM_NAMES = [
+  "song",
+  "guitar",
+  "rhythm",
+  "bass",
+  "keys",
+  "drums",
+  "drums_1",
+  "drums_2",
+  "drums_3",
+  "drums_4",
+  "vocals",
+  "vocals_1",
+  "vocals_2",
+  "crowd",
+];
+const STEM_NAMES_SET = new Set(STEM_NAMES);
+const STEM_EXTENSION_ORDER = ["opus", "ogg", "mp3", "wav", "flac", "m4a"];
+
+function stemName(path: string): string | null {
+  const name = basename(path).toLowerCase();
+  const ext = extension(path);
+  if (!AUDIO_EXTENSIONS.includes(ext)) return null;
+  const stem = name.slice(0, name.length - ext.length - 1);
+  return STEM_NAMES_SET.has(stem) ? stem : null;
+}
+
+function extensionRank(path: string): number {
+  const index = STEM_EXTENSION_ORDER.indexOf(extension(path));
+  return index < 0 ? STEM_EXTENSION_ORDER.length : index;
+}
+
 function pickAudio(files: NamedFile[]): NamedFile | null {
   const audio = files.filter((file) => isAudioFile(file.path));
   if (!audio.length) return null;
   const songAudio = audio.find((file) => /^song\./i.test(basename(file.path)));
   if (songAudio) return songAudio;
   return audio.sort((a, b) => depth(a.path) - depth(b.path))[0];
+}
+
+function pickStems(files: NamedFile[]): NamedFile[] | null {
+  const groups = new Map<string, Map<string, NamedFile>>();
+  for (const file of files) {
+    const stem = stemName(file.path);
+    if (!stem) continue;
+    const parts = file.path.split("/");
+    parts.pop();
+    const directory = parts.join("/");
+    let group = groups.get(directory);
+    if (!group) {
+      group = new Map();
+      groups.set(directory, group);
+    }
+    const existing = group.get(stem);
+    if (!existing || extensionRank(file.path) < extensionRank(existing.path)) {
+      group.set(stem, file);
+    }
+  }
+  let best: Map<string, NamedFile> | null = null;
+  for (const group of groups.values()) {
+    if (group.size < 2) continue;
+    if (!best || group.size > best.size) best = group;
+  }
+  if (!best) return null;
+  return STEM_NAMES.filter((name) => best!.has(name)).map((name) => best!.get(name)!);
+}
+
+export function pickSongAudio(files: NamedFile[]): SongAudio | null {
+  const stems = pickStems(files);
+  if (stems) {
+    const primary = stems.find((file) => stemName(file.path) === "song") ?? stems[0];
+    return {
+      blob: primary.blob,
+      name: basename(primary.path),
+      stems: stems.map((file) => ({ blob: file.blob, name: basename(file.path) })),
+    };
+  }
+  const picked = pickAudio(files);
+  return picked ? { blob: picked.blob, name: basename(picked.path), stems: null } : null;
+}
+
+export function audioLabel(audio: SongAudio | null): string {
+  if (!audio) return "";
+  if (audio.stems && audio.stems.length > 1) {
+    return `${audio.name} + ${audio.stems.length - 1} stem${audio.stems.length === 2 ? "" : "s"}`;
+  }
+  return audio.name;
+}
+
+export function audioExportName(audio: SongAudio | null): string {
+  if (!audio) return "song.ogg";
+  if (audio.stems && audio.stems.length > 1) return audio.name;
+  return `song.${audioExtension(audio.name)}`;
 }
 
 export async function readSongPackageFiles(
@@ -108,7 +201,7 @@ export async function readSongPackageFiles(
   }
 
   const iniFile = files.find((file) => basename(file.path).toLowerCase() === "song.ini");
-  const audioFile = pickAudio(files);
+  const audio = pickSongAudio(files);
 
   const parsed = parseChart(await chartFile.blob.text());
   warnings.push(...parsed.warnings);
@@ -122,7 +215,7 @@ export async function readSongPackageFiles(
   return {
     chart,
     warnings,
-    audio: audioFile ? { blob: audioFile.blob, name: basename(audioFile.path) } : null,
+    audio,
     iniText,
     folderName: folderOf(chartFile.path) ?? sanitizeFolderName(fallbackName),
     sourceLabel: basename(chartFile.path),
@@ -246,7 +339,7 @@ export function sanitizeFolderName(name: string): string {
 export interface ExportOptions {
   chart: Chart;
   folderName: string;
-  audio: { blob: Blob; name: string } | null;
+  audio: SongAudio | null;
   songLengthSeconds: number;
   includeMidi?: boolean;
   cover?: { blob: Blob; name: string } | null;
@@ -271,7 +364,7 @@ export async function buildSongZip(options: ExportOptions): Promise<Blob> {
   const root = zip.folder(folder);
   if (!root) throw new Error("Could not create the zip archive.");
 
-  const audioName = options.audio ? `song.${audioExtension(options.audio.name)}` : "song.ogg";
+  const audioName = audioExportName(options.audio);
   root.file("notes.chart", buildChartFile(options.chart, audioName));
   root.file("song.ini", buildIniFile(options.chart, options.songLengthSeconds));
   if (options.includeMidi) {
@@ -281,8 +374,13 @@ export async function buildSongZip(options: ExportOptions): Promise<Blob> {
     root.file("album.png", await options.cover.blob.arrayBuffer());
   }
   if (options.audio) {
-    const arrayBuffer = await options.audio.blob.arrayBuffer();
-    root.file(audioName, arrayBuffer);
+    if (options.audio.stems && options.audio.stems.length > 1) {
+      for (const stem of options.audio.stems) {
+        root.file(stem.name, await stem.blob.arrayBuffer());
+      }
+    } else {
+      root.file(audioName, await options.audio.blob.arrayBuffer());
+    }
   }
   return zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
 }

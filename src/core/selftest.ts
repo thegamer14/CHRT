@@ -2592,6 +2592,57 @@ check(
   "auto align rejects a weak match",
   Boolean(aligned && !offsetMatchIsClear({ ...aligned, score: 0.01 })),
 );
+const periodicHop = 256 / 44100;
+const periodicHits = Array.from(
+  { length: 28 },
+  (_, index) => (200 + index * 86) * periodicHop,
+);
+const periodicAudio = alignBursts(44100, 15.5, periodicHits);
+const periodicNotes = Array.from(
+  { length: 24 },
+  (_, index) => (140 + (index + 1) * 86) * periodicHop,
+);
+const periodicStay = estimateChartOffset(periodicAudio, 44100, periodicNotes, {
+  preferredOffsetSeconds: 60 * periodicHop,
+});
+check(
+  "auto align keeps a periodic match near the current offset",
+  Boolean(periodicStay) &&
+    Math.abs((periodicStay?.offsetSeconds ?? 9) - 60 * periodicHop) < 0.03,
+  periodicStay,
+);
+const periodicMove = estimateChartOffset(periodicAudio, 44100, periodicNotes, {
+  preferredOffsetSeconds: 0,
+});
+check(
+  "auto align resolves a periodic tie toward the current offset",
+  Boolean(periodicMove) &&
+    Math.abs((periodicMove?.offsetSeconds ?? 9) + 26 * periodicHop) < 0.03,
+  periodicMove,
+);
+const unrelatedHits: number[] = [];
+{
+  let state = 987654321;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  let cursor = 0.2;
+  while (cursor < 11.4) {
+    unrelatedHits.push(cursor);
+    cursor += 0.17 + random() * 0.61;
+  }
+}
+const unrelated = estimateChartOffset(
+  alignAudio,
+  44100,
+  unrelatedHits.map((time) => time - 0.1),
+);
+check(
+  "auto align does not call an unrelated pattern clear",
+  unrelated === null || !offsetMatchIsClear(unrelated),
+  unrelated,
+);
 const alignSong = createEmptyChart();
 alignSong.bpms = [{ tick: 0, bpm: 120 }];
 const alignSongTrack = ensureTrack(alignSong, "vocals", "Expert");

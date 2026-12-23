@@ -5,12 +5,14 @@ import { INSTRUMENT_ORDER, findTrack, isVocalPartInstrument } from "../core/type
 export interface ChartOffsetOptions {
   maxOffsetSeconds?: number;
   minOverlap?: number;
+  preferredOffsetSeconds?: number;
 }
 
 export interface ChartOffsetResult {
   offsetSeconds: number;
   score: number;
   contrast: number;
+  coverage: number;
   matchedNotes: number;
   totalNotes: number;
 }
@@ -20,37 +22,80 @@ export interface ChartInstrumentOption {
   noteCount: number;
 }
 
-const HOP = 128;
-const WINDOW = 512;
-const SMOOTH_RADIUS = 2;
-const RISE_GAIN = 40;
-const FRAME_OFFSET_HOPS = 2.5;
+const FFT_SIZE = 1024;
+const HOP = 256;
+const SMOOTH_RADIUS = 1;
+const FRAME_OFFSET_HOPS = 2;
 const MIN_NOTES = 4;
-const HIGH_PASS_HZ = 300;
-const LOW_PASS_HZ = 3000;
+const MAX_ONSET_HZ = 6000;
+const ONSET_LOG_GAIN = 10;
+const PEAK_SPACING_SECONDS = 0.4;
+const PEAK_GAP_SECONDS = 0.6;
+const TIE_RATIO = 0.95;
+const ONSET_COVER_RATIO = 0.3;
 
 const DIFFICULTY_ORDER: Difficulty[] = ["Expert", "Hard", "Medium", "Easy"];
 
-interface Biquad {
-  b0: number;
-  b1: number;
-  b2: number;
-  a1: number;
-  a2: number;
+interface FftTables {
+  reverse: Uint32Array;
+  cos: Float64Array;
+  sin: Float64Array;
 }
 
-function biquad(kind: "highpass" | "lowpass", frequency: number, sampleRate: number): Biquad {
-  const limited = Math.min(Math.max(10, frequency), sampleRate * 0.45);
-  const w0 = (2 * Math.PI * limited) / sampleRate;
-  const alpha = Math.sin(w0) / (2 * Math.SQRT1_2);
-  const cos = Math.cos(w0);
-  const a0 = 1 + alpha;
-  if (kind === "highpass") {
-    const b = (1 + cos) / 2;
-    return { b0: b / a0, b1: (-(1 + cos)) / a0, b2: b / a0, a1: (-2 * cos) / a0, a2: (1 - alpha) / a0 };
+function buildFftTables(size: number): FftTables {
+  const bits = Math.log2(size);
+  const reverse = new Uint32Array(size);
+  for (let i = 0; i < size; i++) {
+    let value = 0;
+    for (let bit = 0; bit < bits; bit++) value |= ((i >> bit) & 1) << (bits - 1 - bit);
+    reverse[i] = value;
   }
-  const b = (1 - cos) / 2;
-  return { b0: b / a0, b1: (1 - cos) / a0, b2: b / a0, a1: (-2 * cos) / a0, a2: (1 - alpha) / a0 };
+  const cos = new Float64Array(size / 2);
+  const sin = new Float64Array(size / 2);
+  for (let i = 0; i < size / 2; i++) {
+    cos[i] = Math.cos((2 * Math.PI * i) / size);
+    sin[i] = Math.sin((2 * Math.PI * i) / size);
+  }
+  return { reverse, cos, sin };
+}
+
+const FFT_TABLES = buildFftTables(FFT_SIZE);
+const HANN_WINDOW = new Float64Array(FFT_SIZE);
+for (let i = 0; i < FFT_SIZE; i++) {
+  HANN_WINDOW[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT_SIZE);
+}
+
+function fftInPlace(re: Float64Array, im: Float64Array, tables: FftTables): void {
+  const size = re.length;
+  for (let i = 0; i < size; i++) {
+    const j = tables.reverse[i];
+    if (j > i) {
+      const real = re[i];
+      re[i] = re[j];
+      re[j] = real;
+      const imag = im[i];
+      im[i] = im[j];
+      im[j] = imag;
+    }
+  }
+  for (let length = 2; length <= size; length <<= 1) {
+    const half = length >> 1;
+    const step = size / length;
+    for (let start = 0; start < size; start += length) {
+      for (let k = 0; k < half; k++) {
+        const wr = tables.cos[k * step];
+        const wi = -tables.sin[k * step];
+        const a = start + k;
+        const b = a + half;
+        const tr = re[b] * wr - im[b] * wi;
+        const ti = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - tr;
+        im[b] = im[a] - ti;
+        re[a] += tr;
+        im[a] += ti;
+      }
+    }
+  }
 }
 
 function smoothOnset(onset: Float32Array, radius: number): Float32Array {
@@ -105,45 +150,34 @@ export function noteOnsetTimes(chart: Chart, instrument: InstrumentId, timing: T
 
 export function buildOnsetCurve(samples: Float32Array, sampleRate: number): Float32Array | null {
   if (sampleRate <= 0) return null;
-  const blocksPerWindow = WINDOW / HOP;
-  const blockCount = Math.floor(samples.length / HOP);
-  const frameCount = blockCount - blocksPerWindow + 1;
+  const frameCount = Math.floor((samples.length - FFT_SIZE) / HOP) + 1;
   if (frameCount < 32) return null;
-  const high = biquad("highpass", HIGH_PASS_HZ, sampleRate);
-  const low = biquad("lowpass", LOW_PASS_HZ, sampleRate);
-  const blockEnergy = new Float32Array(blockCount);
-  let highZ1 = 0;
-  let highZ2 = 0;
-  let lowZ1 = 0;
-  let lowZ2 = 0;
-  let blockIndex = 0;
-  let inBlock = 0;
-  const total = blockCount * HOP;
-  for (let i = 0; i < total; i++) {
-    const input = samples[i];
-    const highOut = high.b0 * input + highZ1;
-    highZ1 = high.b1 * input - high.a1 * highOut + highZ2;
-    highZ2 = high.b2 * input - high.a2 * highOut;
-    const lowOut = low.b0 * highOut + lowZ1;
-    lowZ1 = low.b1 * highOut - low.a1 * lowOut + lowZ2;
-    lowZ2 = low.b2 * highOut - low.a2 * lowOut;
-    blockEnergy[blockIndex] += lowOut * lowOut;
-    inBlock += 1;
-    if (inBlock === HOP) {
-      inBlock = 0;
-      blockIndex += 1;
-    }
-  }
-  const energies = new Float32Array(frameCount);
-  for (let i = 0; i < frameCount; i++) {
-    let sum = 0;
-    for (let k = 0; k < blocksPerWindow; k++) sum += blockEnergy[i + k];
-    energies[i] = Math.sqrt(sum / WINDOW);
-  }
+  const binCount = Math.min(
+    FFT_SIZE / 2,
+    Math.max(1, Math.round((MAX_ONSET_HZ * FFT_SIZE) / sampleRate)),
+  );
+  const re = new Float64Array(FFT_SIZE);
+  const im = new Float64Array(FFT_SIZE);
+  const previous = new Float64Array(binCount);
   const onset = new Float32Array(frameCount);
-  for (let i = 1; i < frameCount; i++) {
-    const rise = Math.log1p(energies[i] * RISE_GAIN) - Math.log1p(energies[i - 1] * RISE_GAIN);
-    onset[i] = rise > 0 ? rise : 0;
+  for (let frame = 0; frame < frameCount; frame++) {
+    const offset = frame * HOP;
+    for (let i = 0; i < FFT_SIZE; i++) {
+      re[i] = samples[offset + i] * HANN_WINDOW[i];
+      im[i] = 0;
+    }
+    fftInPlace(re, im, FFT_TABLES);
+    let flux = 0;
+    for (let k = 0; k < binCount; k++) {
+      const magnitude = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+      const value = Math.log1p(magnitude * ONSET_LOG_GAIN);
+      if (frame > 0) {
+        const rise = value - previous[k];
+        if (rise > 0) flux += rise;
+      }
+      previous[k] = value;
+    }
+    onset[frame] = flux / binCount;
   }
   return smoothOnset(onset, SMOOTH_RADIUS);
 }
@@ -160,6 +194,9 @@ export function estimateChartOffset(
   const hopSeconds = HOP / sampleRate;
   const maxOffset = Math.max(0, options.maxOffsetSeconds ?? 20);
   const minOverlap = Math.max(0.1, Math.min(1, options.minOverlap ?? 0.5));
+  const preferred = Number.isFinite(options.preferredOffsetSeconds)
+    ? (options.preferredOffsetSeconds as number)
+    : 0;
 
   const unique = new Set<number>();
   for (const time of noteTimes) {
@@ -185,7 +222,6 @@ export function estimateChartOffset(
   scores.fill(Number.NaN);
   let bestScore = -Infinity;
   let bestIndex = -1;
-  let bestCount = 0;
 
   for (let lag = lagMin; lag <= maxFrames; lag++) {
     let count = 0;
@@ -215,16 +251,53 @@ export function estimateChartOffset(
     if (score > bestScore) {
       bestScore = score;
       bestIndex = index;
-      bestCount = count;
     }
   }
 
   if (bestIndex < 0) return null;
+
+  const spacing = Math.max(1, Math.round(PEAK_SPACING_SECONDS / hopSeconds));
+  const peaks: number[] = [];
+  for (let i = 0; i < lagCount; i++) {
+    const value = scores[i];
+    if (!Number.isFinite(value)) continue;
+    if (i > 0 && scores[i - 1] > value) continue;
+    if (i < lagCount - 1 && scores[i + 1] > value) continue;
+    let isPeak = true;
+    const from = Math.max(0, i - spacing);
+    const to = Math.min(lagCount - 1, i + spacing);
+    for (let j = from; j <= to; j++) {
+      if (j !== i && scores[j] > value) {
+        isPeak = false;
+        break;
+      }
+    }
+    if (isPeak) peaks.push(i);
+  }
+
+  let chosenIndex = bestIndex;
+  let chosenScore = bestScore;
+  if (bestScore > 0) {
+    const threshold = bestScore * TIE_RATIO;
+    const preferredLag = preferred / hopSeconds;
+    let bestDistance = Infinity;
+    for (const index of peaks) {
+      const value = scores[index];
+      if (value < threshold) continue;
+      const distance = Math.abs(lagMin + index - preferredLag);
+      if (distance < bestDistance - 1e-9 || (Math.abs(distance - bestDistance) <= 1e-9 && value > chosenScore)) {
+        chosenIndex = index;
+        chosenScore = value;
+        bestDistance = distance;
+      }
+    }
+  }
+
   let fractional = 0;
-  if (bestIndex > 0 && bestIndex < lagCount - 1) {
-    const before = scores[bestIndex - 1];
-    const at = scores[bestIndex];
-    const after = scores[bestIndex + 1];
+  if (chosenIndex > 0 && chosenIndex < lagCount - 1) {
+    const before = scores[chosenIndex - 1];
+    const at = scores[chosenIndex];
+    const after = scores[chosenIndex + 1];
     if (Number.isFinite(before) && Number.isFinite(after)) {
       const denominator = before - 2 * at + after;
       if (denominator < -1e-12) {
@@ -234,27 +307,56 @@ export function estimateChartOffset(
     }
   }
 
-  let secondScore = 0;
-  const spacing = Math.max(1, Math.round(0.5 / hopSeconds));
-  for (let index = 0; index < lagCount; index++) {
-    const value = scores[index];
-    if (!Number.isFinite(value) || Math.abs(index - bestIndex) <= spacing) continue;
-    if (value > secondScore) secondScore = value;
+  const chosenLag = lagMin + chosenIndex;
+  let matchedNotes = 0;
+  for (let k = 0; k < totalNotes; k++) {
+    const idx = noteFrames[k] + chosenLag;
+    if (idx >= 0 && idx < frames) matchedNotes += 1;
   }
-  const contrast = bestScore > 0 ? bestScore / Math.max(secondScore, 1e-6) : 0;
 
-  const bestLag = lagMin + bestIndex + fractional;
+  const gap = Math.max(1, Math.round(PEAK_GAP_SECONDS / hopSeconds));
+  let farMax = 0;
+  for (let i = 0; i < lagCount; i++) {
+    if (Math.abs(i - chosenIndex) <= gap) continue;
+    const value = scores[i];
+    if (Number.isFinite(value) && value > farMax) farMax = value;
+  }
+  const contrast = farMax > 0 ? chosenScore / farMax : chosenScore > 0 ? Infinity : 0;
+
+  let maxOnset = 0;
+  for (let i = 0; i < frames; i++) {
+    if (onset[i] > maxOnset) maxOnset = onset[i];
+  }
+  const coverThreshold = maxOnset * ONSET_COVER_RATIO;
+  let covered = 0;
+  for (const frame of noteFrames) {
+    let value = 0;
+    for (let d = -1; d <= 1; d++) {
+      const idx = frame + chosenLag + d;
+      if (idx >= 0 && idx < frames && onset[idx] > value) value = onset[idx];
+    }
+    if (coverThreshold > 0 && value >= coverThreshold) covered += 1;
+  }
+  const coverage = totalNotes > 0 ? covered / totalNotes : 0;
+
   return {
-    offsetSeconds: bestLag * hopSeconds,
-    score: bestScore,
+    offsetSeconds: (chosenLag + fractional) * hopSeconds,
+    score: chosenScore,
     contrast,
-    matchedNotes: bestCount,
+    coverage,
+    matchedNotes,
     totalNotes,
   };
 }
 
-export const MIN_MATCH_SCORE = 0.032;
+export const MIN_MATCH_SCORE = 0.04;
+export const MIN_MATCH_CONTRAST = 1.03;
+export const MIN_MATCH_COVERAGE = 0.35;
 
 export function offsetMatchIsClear(result: ChartOffsetResult): boolean {
-  return result.score >= MIN_MATCH_SCORE;
+  return (
+    result.score >= MIN_MATCH_SCORE &&
+    result.contrast >= MIN_MATCH_CONTRAST &&
+    result.coverage >= MIN_MATCH_COVERAGE
+  );
 }

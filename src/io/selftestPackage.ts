@@ -1,5 +1,13 @@
+import JSZip from "jszip";
 import { createEmptyChart, ensureTrack, uid } from "../core/types";
-import { applyIni, buildSongZip, filterChartInstruments, readSongZip } from "./package";
+import {
+  applyIni,
+  audioLabel,
+  buildSongZip,
+  filterChartInstruments,
+  pickSongAudio,
+  readSongZip,
+} from "./package";
 import { isStfsPackage, readSongDta, readStfsPackage } from "./stfs";
 
 let failures = 0;
@@ -23,7 +31,11 @@ ensureTrack(chart, "drums", "Hard").notes.push({ id: uid(), tick: 0, type: 0, le
 const zipBlob = await buildSongZip({
   chart,
   folderName: "Package Test",
-  audio: { blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/ogg" }), name: "song.ogg" },
+  audio: {
+    blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/ogg" }),
+    name: "song.ogg",
+    stems: null,
+  },
   songLengthSeconds: 95,
 });
 check("zip produced", zipBlob.size > 100, zipBlob.size);
@@ -78,6 +90,100 @@ check(
   "zip export keeps the offset",
   Math.abs(offsetImport.chart.meta.offset - 0.25) < 1e-9,
   offsetImport.chart.meta.offset,
+);
+
+console.log("\n[stem song folders]");
+const stemBlob = (bytes: number[]) => new Blob([new Uint8Array(bytes)], { type: "audio/ogg" });
+const songAudio = pickSongAudio([
+  { path: "The Stage/vocals.ogg", blob: stemBlob([4, 4]) },
+  { path: "The Stage/drums.ogg", blob: stemBlob([3, 3]) },
+  { path: "The Stage/album.png", blob: new Blob([new Uint8Array([9])]) },
+  { path: "The Stage/guitar.ogg", blob: stemBlob([2, 2]) },
+  { path: "The Stage/song.ogg", blob: stemBlob([1, 1]) },
+]);
+check("stems detected", songAudio?.stems?.length === 4, songAudio?.stems?.map((stem) => stem.name));
+check("song stem is primary", songAudio?.name === "song.ogg", songAudio?.name);
+check(
+  "stems are in chart order",
+  songAudio?.stems?.map((stem) => stem.name).join(",") === "song.ogg,guitar.ogg,drums.ogg,vocals.ogg",
+  songAudio?.stems?.map((stem) => stem.name),
+);
+check("stem label lists the count", audioLabel(songAudio) === "song.ogg + 3 stems", audioLabel(songAudio));
+const preferredStems = pickSongAudio([
+  { path: "Song/drums.ogg", blob: stemBlob([3]) },
+  { path: "Song/drums.opus", blob: stemBlob([8]) },
+  { path: "Song/guitar.ogg", blob: stemBlob([2]) },
+]);
+check(
+  "duplicate stem formats pick one",
+  preferredStems?.stems?.length === 2 && preferredStems.stems[1]?.name === "drums.opus",
+  preferredStems?.stems?.map((stem) => stem.name),
+);
+check(
+  "stems from another folder are not mixed in",
+  preferredStems?.stems?.map((stem) => stem.name).join(",") === "guitar.ogg,drums.opus",
+  preferredStems?.stems?.map((stem) => stem.name),
+);
+const singleAudio = pickSongAudio([{ path: "Song/preview.ogg", blob: stemBlob([7]) }]);
+check("single audio is not stems", singleAudio?.name === "preview.ogg" && singleAudio.stems === null, singleAudio?.name);
+const songWithPreview = pickSongAudio([
+  { path: "Song/preview.ogg", blob: stemBlob([7]) },
+  { path: "Song/song.ogg", blob: stemBlob([1]) },
+]);
+check(
+  "song file wins over other audio",
+  songWithPreview?.name === "song.ogg" && songWithPreview.stems === null,
+  songWithPreview?.name,
+);
+
+const stemChart = offsetBase();
+stemChart.meta.offset = 0.84;
+const stemFiles = [
+  { name: "song.ogg", blob: stemBlob([10, 11]) },
+  { name: "guitar.ogg", blob: stemBlob([20, 21]) },
+  { name: "drums.ogg", blob: stemBlob([30, 31]) },
+  { name: "vocals.ogg", blob: stemBlob([40, 41]) },
+];
+const stemZip = await buildSongZip({
+  chart: stemChart,
+  folderName: "Stem Test",
+  audio: { blob: stemFiles[0].blob, name: "song.ogg", stems: stemFiles },
+  songLengthSeconds: 90,
+});
+const stemEntries = await JSZip.loadAsync(stemZip);
+check(
+  "export writes every stem",
+  ["song.ogg", "guitar.ogg", "drums.ogg", "vocals.ogg"].every(
+    (name) => stemEntries.file(`Stem Test/${name}`) != null,
+  ),
+  Object.keys(stemEntries.files),
+);
+const stemChartText = await stemEntries.file("Stem Test/notes.chart")?.async("string");
+check("chart points at the song stem", stemChartText?.includes('MusicStream = "song.ogg"') === true);
+const stemIniText = await stemEntries.file("Stem Test/song.ini")?.async("string");
+check("stem export keeps delay", stemIniText?.includes("delay = 840") === true, stemIniText);
+const stemImport = await readSongZip(new File([stemZip], "Stem Test.zip"));
+check("stem zip reimports all stems", stemImport.audio?.stems?.length === 4, stemImport.audio?.stems?.length);
+check("stem zip keeps the primary stem", stemImport.audio?.name === "song.ogg", stemImport.audio?.name);
+check("stem zip keeps the offset", Math.abs(stemImport.chart.meta.offset - 0.84) < 1e-9, stemImport.chart.meta.offset);
+
+const guitarOnlyStems = [
+  { name: "guitar.ogg", blob: stemBlob([20, 21]) },
+  { name: "drums.ogg", blob: stemBlob([30, 31]) },
+];
+const noSongZip = await buildSongZip({
+  chart,
+  folderName: "No Song Stem",
+  audio: { blob: guitarOnlyStems[0].blob, name: "guitar.ogg", stems: guitarOnlyStems },
+  songLengthSeconds: 60,
+});
+const noSongEntries = await JSZip.loadAsync(noSongZip);
+check(
+  "stems without song keep their names",
+  noSongEntries.file("No Song Stem/guitar.ogg") != null &&
+    noSongEntries.file("No Song Stem/drums.ogg") != null &&
+    noSongEntries.file("No Song Stem/song.ogg") == null,
+  Object.keys(noSongEntries.files),
 );
 
 console.log("\n[export instrument filter]");

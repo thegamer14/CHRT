@@ -322,6 +322,7 @@ export interface Note {
   cymbal?: boolean;
   doubleKick?: boolean;
   dynamic?: "accent" | "ghost";
+  slide?: boolean;
 }
 
 export type PhraseKind = "starpower" | "fill" | "roll1" | "roll2";

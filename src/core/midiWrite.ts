@@ -254,7 +254,21 @@ function pushVocalTrack(
       events.push(noteOff(Math.max(span.start + 1, span.end), 105));
     }
   }
-  for (const word of data.words) {
+  const words = data.words.map((word) => ({ ...word }));
+  const slideTicks = new Set<number>();
+  for (const note of validNotes) {
+    if (note.slide) slideTicks.add(Math.max(0, Math.round(note.tick)));
+  }
+  for (const tick of slideTicks) {
+    const atTick = words.find((word) => word.tick === tick);
+    if (atTick) {
+      if (!atTick.text.endsWith("+")) atTick.text = `${atTick.text}+`;
+    } else {
+      words.push({ tick, text: "+" });
+    }
+  }
+  words.sort((a, b) => a.tick - b.tick);
+  for (const word of words) {
     const bytes = ascii(word.text);
     events.push({
       tick: word.tick,

@@ -97,10 +97,11 @@ export function sanitizeChart(input: unknown): Chart {
               type: Math.round(note.type),
               length: Math.max(0, Math.round(note.length ?? 0)),
               force: note.force === "hopo" || note.force === "tap" ? note.force : undefined,
-              cymbal: note.cymbal ? true : undefined,
+              cymbal: note.cymbal === true ? true : note.cymbal === false ? false : undefined,
               doubleKick: note.doubleKick ? true : undefined,
               dynamic:
                 note.dynamic === "accent" || note.dynamic === "ghost" ? note.dynamic : undefined,
+              slide: note.slide ? true : undefined,
             }))
         : [];
       chart.tracks.push({

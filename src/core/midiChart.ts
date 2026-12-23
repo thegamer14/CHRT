@@ -1,4 +1,4 @@
-import { autoChartTrackSet } from "./autochart";
+import { autoChartTrackSet, midiTrackLyrics } from "./autochart";
 import { midiTempoToBpm, type MidiFile, type MidiNote, type MidiTrack } from "./midi";
 import { sortChartEventList, sortChartEvents } from "./lyrics";
 import { normalizeBpms, normalizeTimeSigs } from "./timing";
@@ -116,9 +116,7 @@ function scanTrack(track: MidiTrack, enhancedOpens: boolean): MidiChartTrack {
   const counts: Record<Difficulty, number> = { Easy: 0, Medium: 0, Hard: 0, Expert: 0 };
 
   if (instrument && isVocalPartInstrument(instrument)) {
-    const lyricCount = track.texts.filter(
-      (event) => event.kind === "lyric" && event.text.trim(),
-    ).length;
+    const lyricCount = midiTrackLyrics(track).length;
     const vocalNoteCount = track.notes.filter(
       (note) =>
         note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
@@ -267,8 +265,7 @@ export function scanMidiForChart(file: MidiFile): MidiChartScan {
   const sections = texts.filter((event) => /^section\s+/i.test(event.text)).length;
   const lyricEvents = file.tracks
     .filter((track) => normalizeName(track.name) === "part vocals")
-    .flatMap((track) => track.texts)
-    .filter((event) => event.kind === "lyric").length;
+    .reduce((sum, track) => sum + midiTrackLyrics(track).length, 0);
 
   if (!tracks.some((entry) => entry.total > 0 && entry.importable)) {
     warnings.push("No playable instrument notes were found in this MIDI.");

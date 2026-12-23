@@ -1092,6 +1092,10 @@ export default function App() {
       if (charted.bpms.length) chart.bpms = charted.bpms;
       if (charted.timeSigs.length) chart.timeSigs = charted.timeSigs;
       writeAutoChartedTracks(chart, charted.tracks);
+      if (charted.lyrics?.length) {
+        chart.events.push(...charted.lyrics.map((event) => ({ ...event, id: uid("e") })));
+        sortChartEvents(chart);
+      }
 
       const noteTotal = chart.tracks.reduce((sum, entry) => sum + entry.notes.length, 0);
       const lyricTotal = chart.events.filter((event) => isLyricEvent(event.text)).length;
@@ -1181,6 +1185,10 @@ export default function App() {
     if (charted.bpms.length) chart.bpms = charted.bpms;
     if (charted.timeSigs.length) chart.timeSigs = charted.timeSigs;
     writeAutoChartedTracks(chart, results);
+    if (charted.lyrics?.length && !chart.events.some((event) => isLyricEvent(event.text))) {
+      chart.events.push(...charted.lyrics.map((event) => ({ ...event, id: uid("e") })));
+      sortChartEvents(chart);
+    }
 
     const scale = chart.resolution / 960;
     for (const section of score.sections) {
@@ -1191,7 +1199,11 @@ export default function App() {
       });
     }
     const hasVocalResults = results.some((entry) => isVocalPartInstrument(entry.instrument));
-    if (score.lyricLines.length && !hasVocalResults) {
+    if (
+      score.lyricLines.length &&
+      !hasVocalResults &&
+      !chart.events.some((event) => isLyricEvent(event.text))
+    ) {
       writeLyricLines(
         chart,
         score.lyricLines.map((line) => ({
@@ -1390,12 +1402,32 @@ export default function App() {
 
   const applyAutoChart = (payload: AutoChartPayload) => {
     const isVocals = payload.instrument === "vocals";
+    const movedNotes = isVocals ? payload.harmonyNotes ?? [] : [];
     history.commit((c) => {
       if (isVocals) {
         const target = ensureTrack(c, "vocals", "Expert");
         const notes = payload.notes.map((note) => ({ ...note, id: uid() }));
         target.notes = payload.replace ? notes : [...target.notes, ...notes];
         sortNotes(target.notes);
+        if (movedNotes.length) {
+          for (const [instrument, source] of [
+            ["harm1", payload.notes],
+            ["harm2", movedNotes],
+          ] as const) {
+            const harmony = ensureTrack(c, instrument, "Expert");
+            const harmonyNotes = source.map((note) => ({ ...note, id: uid() }));
+            harmony.notes = payload.replace
+              ? harmonyNotes
+              : [...harmony.notes, ...harmonyNotes];
+            sortNotes(harmony.notes);
+            if (payload.events.length) {
+              const harmonyEvents = payload.events.map((event) => ({ ...event, id: uid("e") }));
+              harmony.events = payload.replace
+                ? harmonyEvents
+                : [...harmony.events, ...harmonyEvents];
+            }
+          }
+        }
       } else {
         for (const difficulty of DIFFICULTIES) {
           const target = ensureTrack(c, payload.instrument, difficulty);
@@ -1405,7 +1437,8 @@ export default function App() {
         }
       }
       if (payload.events.length) {
-        if (payload.replace && isVocals) {
+        const hasIncomingLyrics = payload.events.some((event) => isLyricEvent(event.text));
+        if (payload.replace && hasIncomingLyrics) {
           c.events = c.events.filter(
             (event) => !phraseMarker(event.text) && !isLyricEvent(event.text),
           );
@@ -1422,11 +1455,14 @@ export default function App() {
     setDifficulty("Expert");
     setSelection([]);
     const lyricWordCount = payload.events.filter((event) => isLyricEvent(event.text)).length;
+    const movedText = movedNotes.length
+      ? ` ${movedNotes.length} overlapping notes moved to Harmony 2.`
+      : "";
     setToast({
       kind: "info",
       text: isVocals
-        ? `Auto-charted vocals from "${payload.trackName}" — ${payload.notes.length} pitch notes and ${lyricWordCount} lyric words. It's a draft — playtest it.`
-        : `Auto-charted ${payload.notes.length} Expert notes as ${INSTRUMENTS[payload.instrument].name} from "${payload.trackName}" and derived Hard, Medium and Easy. It's a draft — playtest it.`,
+        ? `Auto-charted vocals from "${payload.trackName}" — ${payload.notes.length} pitch notes${lyricWordCount ? ` and ${lyricWordCount} lyric words` : ""}.${movedText} It's a draft — playtest it.`
+        : `Auto-charted ${payload.notes.length} Expert notes as ${INSTRUMENTS[payload.instrument].name} from "${payload.trackName}"${lyricWordCount ? ` with ${lyricWordCount} lyric words from the file` : ""} and derived Hard, Medium and Easy. It's a draft — playtest it.`,
     });
   };
 

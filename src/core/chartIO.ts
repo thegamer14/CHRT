@@ -13,7 +13,7 @@ import {
   type Track,
 } from "./types";
 import { PHRASE_BY_ID, PHRASE_ID_BY_KIND } from "./chartConstants";
-import { chartEventOrder } from "./lyrics";
+import { chartEventOrder, isLyricEvent } from "./lyrics";
 import { normalizeBpms, normalizeTimeSigs } from "./timing";
 
 export interface ImportResult {
@@ -425,12 +425,35 @@ export function writeChart(chart: Chart, options: WriteOptions = {}): string {
   for (const line of sortTickLines(syncLines)) push(line.text);
   push("}");
 
-  push("[Events]", "{");
+  const slideTicks = new Set<number>();
+  const leadVocals = chart.tracks.find(
+    (track) => track.instrument === "vocals" && track.difficulty === "Expert",
+  );
+  if (leadVocals) {
+    for (const note of leadVocals.notes) {
+      if (note.slide) slideTicks.add(Math.max(0, Math.round(note.tick)));
+    }
+  }
+  const seenSlides = new Set<number>();
+  const eventLines: { tick: number; order: number; text: string }[] = [];
   for (const event of [...chart.events].sort(
     (a, b) => a.tick - b.tick || chartEventOrder(a) - chartEventOrder(b),
   )) {
-    push(`${event.tick} = E ${quote(event.text)}`);
+    let text = event.text;
+    if (slideTicks.has(event.tick) && isLyricEvent(text)) {
+      const body = text.replace(/^lyric\s/i, "");
+      const trimmed = body.replace(/\s+$/, "");
+      if (!trimmed.endsWith("+")) text = `lyric ${trimmed}+${body.slice(trimmed.length)}`;
+      seenSlides.add(event.tick);
+    }
+    eventLines.push({ tick: event.tick, order: chartEventOrder(event), text });
   }
+  for (const tick of slideTicks) {
+    if (!seenSlides.has(tick)) eventLines.push({ tick, order: 2, text: "lyric +" });
+  }
+  eventLines.sort((a, b) => a.tick - b.tick || a.order - b.order);
+  push("[Events]", "{");
+  for (const line of eventLines) push(`${line.tick} = E ${quote(line.text)}`);
   push("}");
 
   for (const instrument of INSTRUMENT_ORDER) {

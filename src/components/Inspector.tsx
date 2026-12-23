@@ -515,6 +515,10 @@ export function Inspector(props: InspectorProps) {
               {props.selectedNotes[0].length > 0
                 ? `${props.selectedNotes[0].length} tick sustain`
                 : "no sustain"}
+              {isVocalPartInstrument(props.track.instrument) &&
+              props.selectedNotes.some((note) => note.slide)
+                ? " · slide (pitch bend)"
+                : ""}
             </p>
             <div className="button-row wrap">
               {!isVocalPartInstrument(props.track.instrument) && (

@@ -1202,13 +1202,47 @@ function drawVocalPiano(
     if (x1 > width + 4 || x1 + noteWidth < -4) continue;
     const cy = vocalPitchCenter(pitch);
     const noteHeight = 5;
-    ctx.fillStyle = "#c084fc";
-    roundRect(ctx, x1, cy - noteHeight / 2, noteWidth, noteHeight, 2.5);
-    ctx.fill();
+    let slideFrom: number | null = null;
+    if (note.slide) {
+      for (let j = i - 1; j >= 0; j--) {
+        const previous = p.track.notes[j];
+        if (previous.tick >= note.tick) continue;
+        const previousPitch = VOCAL_MIN_PITCH + Math.round(previous.type);
+        if (previousPitch >= VOCAL_MIN_PITCH && previousPitch <= VOCAL_MAX_PITCH) {
+          slideFrom = vocalPitchCenter(previousPitch);
+        }
+        break;
+      }
+    }
+    if (slideFrom != null) {
+      const ramp = Math.min(noteWidth, 22);
+      ctx.fillStyle = "#d8b4fe";
+      ctx.beginPath();
+      ctx.moveTo(x1, slideFrom - noteHeight / 2);
+      ctx.lineTo(x1 + ramp, cy - noteHeight / 2);
+      ctx.lineTo(x1 + noteWidth, cy - noteHeight / 2);
+      ctx.lineTo(x1 + noteWidth, cy + noteHeight / 2);
+      ctx.lineTo(x1 + ramp, cy + noteHeight / 2);
+      ctx.lineTo(x1, slideFrom + noteHeight / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(216,180,254,0.95)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x1, slideFrom);
+      ctx.lineTo(x1 + ramp, cy);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#c084fc";
+      roundRect(ctx, x1, cy - noteHeight / 2, noteWidth, noteHeight, 2.5);
+      ctx.fill();
+    }
     if (selected.has(note.id)) {
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.5;
-      roundRect(ctx, x1 - 1, cy - noteHeight / 2 - 1, noteWidth + 2, noteHeight + 2, 3);
+      const outlineTop = Math.min(cy, slideFrom ?? cy) - noteHeight / 2 - 1;
+      const outlineBottom = Math.max(cy, slideFrom ?? cy) + noteHeight / 2 + 1;
+      roundRect(ctx, x1 - 1, outlineTop, noteWidth + 2, outlineBottom - outlineTop, 3);
       ctx.stroke();
     }
   }

@@ -64,9 +64,9 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
             </li>
             <li>
               <strong>No audio?</strong> Press play anyway: CHRT synthesizes the charted notes as a
-              guide track (frets blip in pitch, drums click, Pro Keys plays a piano tone and
-              Vocals and harmonies sing their pitch), so you can check rhythm before the song
-              file is ready.
+              guide track with instrument sounds — guitar and bass plucks, electric-piano keys, a
+              drum kit, a piano for Pro Keys, and a sung tone for Vocals and harmonies — so you
+              can check rhythm before the song file is ready.
             </li>
             <li>
               <strong>Chart.</strong> Draw notes on the grid. Chords are notes in the same tick,
@@ -100,7 +100,10 @@ export function HelpDialog({ onClose }: { onClose(): void }) {
           vocals are supported. Pro Keys (25 keys, C2–C4), vocal pitch notes and harmony vocals
           (HARM1–HARM3) live only in notes.mid, so the export writes them there as PART REAL_KEYS_X/H/M/E
           and PART VOCALS / HARM1–HARM3. Importing or auto-charting vocals keeps the pitches and
-          lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3. Rock
+          lyrics, and split lead/backing parts become PART VOCALS, HARM1, HARM2 and HARM3. Extra
+          vocal notes that overlap the lead move to Harmony 2, and vocal slides (a `+` lyric)
+          show as pitch-bend ramps in the Piano row and export as `+` lyrics. Auto-charting any
+          instrument also adds lyrics found in the source file when it has them. Rock
           Band chart import reads PART REAL_KEYS_X/H/M/E as Pro Keys Expert/Hard/Medium/Easy and
           reads their lane-shift markers as range shifts. The Pro Keys roll uses Rock Band's
           keyboard section colours (red, yellow, blue, green, orange) beside a piano keyboard,

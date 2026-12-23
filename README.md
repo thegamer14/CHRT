@@ -65,7 +65,8 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
 - **Performance MIDI** (a tab export, a piano roll, a MIDI transcription) is not a Rock Band
   chart — the same picker offers **Auto-chart a performance**, which lays out notes per chosen
   track (five-fret, six-fret GHL, Pro Keys, drums, or vocals with harmonies), with Expert charted
-  and the lower difficulties reduced.
+  and the lower difficulties reduced. Lyrics found in the file come across with any target
+  instrument, and overlapping notes in a vocal part move to Harmony 2.
 - **TTML lyrics** (Apple Music) are converted to `phrase_start` / `lyric` / `phrase_end` events
   with word timing, `-` syllable joins and backing vocals skipped.
 - **Rock Band packages** (`.con`, `_rb3con` and other plain STFS containers) are opened in place:
@@ -78,7 +79,8 @@ Each note instrument has Easy/Medium/Hard/Expert. Vocals are song-wide.
   map, time signatures, sections and lyrics carried over. Keyboard tracks become Pro Keys;
   vocal tracks keep their pitch notes and lyrics. When a vocal track holds a lead and backing
   voice (separate voices, staves or several vocal tracks), the lead goes to PART VOCALS and
-  HARM1 and the backing parts go to HARM2 and HARM3.
+  HARM1 and the backing parts go to HARM2 and HARM3. Extra notes that overlap the lead line move
+  to Harmony 2 so each vocal part stays one note at a time.
 - Drop the tab **inside its song folder** and the audio and `song.ini` next to it are imported
   too — the tab file alone is only half a song.
 - Pro-drum accents and ghosts are read from `N 34–37` / `N 40–43` and from MIDI velocity
@@ -114,7 +116,12 @@ notes by octave into that range, keeps chords and sustains, and folds Medium/Eas
 phrase markers built from the source's phrases, lyrics or note runs. When several vocal tracks
 or voices are charted together, the lead part becomes PART VOCALS and HARM1, and backing parts
 become HARM2 and HARM3 (identical harmony copies are skipped, extra parts are reported).
-A draft to playtest, not a finished chart.
+Notes that overlap inside a vocal part are not kept on the same line: the extra notes move to
+Harmony 2 (and to Harmony 3 if Harmony 2 also has a note there), so PART VOCALS stays one note at
+a time. Vocal slides — notes whose lyric ends in `+` — are stored as slide notes and drawn as
+pitch-bend ramps in the Piano row. Lyrics found anywhere in the source file are added to the
+Lyrics track for other instruments too when the file has them, including `FF 01` lyric text on
+vocal tracks. A draft to playtest, not a finished chart.
 
 **Lower difficulties**
 "Reduce Expert →" builds a lower difficulty using the documented conventions. Five-fret/GHL:
@@ -129,9 +136,11 @@ keys (C2–E2), yellow on the next seven (F2–B2), blue on C3–E3, green on F3
 top C4 — with darker sharps, and its lane gutter is a piano keyboard. Vocals and harmony parts
 get a Piano row under the lyrics that draws their pitch notes on a piano-roll pitch scale; click
 the row to add a note, drag to move it, drag its right edge to resize or right-click to delete.
+Slide notes (pitch bends from a `+` lyric) draw as a ramp from the previous note's pitch, and
+the selection panel marks them "slide (pitch bend)".
 They export only in `notes.mid`: Pro Keys as `PART REAL_KEYS_X/H/M/E` (initial range marker on
 every difficulty, lane shifts on Expert/Hard when notes leave the 17-key window), vocals as
-`PART VOCALS` with pitch notes, lyrics and phrases, and harmonies as `HARM1`, `HARM2`, `HARM3`
+`PART VOCALS` with pitch notes, lyrics (and `+` lyrics for slides) and phrases, and harmonies as `HARM1`, `HARM2`, `HARM3`
 in that order (HARM1 carries the shared phrases and the lead line, HARM2 holds backing 1, HARM3
 holds the third part's lyrics without phrases). `.chart` files cannot hold any of these, so the
 export dialog turns on `notes.mid` automatically and warns if it is switched off.
@@ -153,11 +162,12 @@ so it's off by default). `notes.chart`, `song.ini` and `notes.mid` can also be s
   The number it reports is the strongest pulse, not necessarily the one a chart used: a song that
   is charted at 130 BPM in a dotted feel may come back as 87, and the BPM field is the place to
   correct that.
-- **Guide track**: with no audio loaded, playback synthesizes the chart itself — pitched blips
-  for frets, kick/snare/cymbal hits for drums, a piano tone for Pro Keys and a sung vowel tone
-  for Vocals and harmonies, following each note's pitch and sustain. It plays one difficulty
-  per instrument (Expert when present). Nothing is written to the export; it is only for the
-  editor's transport.
+- **Guide track**: with no audio loaded, playback synthesizes the chart itself with an
+  instrument-style sound for every part — plucked electric guitar and bass, electric-piano keys,
+  a drum kit (kick, snare, hi-hat, toms, ride and crash from the lane and cymbal flags), a piano
+  tone for Pro Keys and a sung vowel tone for Vocals and harmonies, following each note's pitch
+  and sustain. It plays one difficulty per instrument (Expert when present). Nothing is written
+  to the export; it is only for the editor's transport.
 - **Star power suggestions** on the densest measure-aligned passages, spaced out and kept clear
   of existing phrases.
 - **Online metadata**: title + artist → album/year via iTunes Search (MusicBrainz fallback) and

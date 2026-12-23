@@ -92,7 +92,11 @@ export function sortChartEventList(events: ChartEvent[]): ChartEvent[] {
 export function displayLyricLine(line: LyricLine): string {
   let out = "";
   for (const word of line.words) {
-    let text = word.text.replace(/\+/g, "").replace(/_/g, " ");
+    let text = word.text
+      .replace(/\+/g, "")
+      .replace(/§/g, " ")
+      .replace(/[#^*%$/]/g, "")
+      .replace(/_/g, " ");
     if (text.endsWith("-")) {
       out += text.slice(0, -1);
       continue;

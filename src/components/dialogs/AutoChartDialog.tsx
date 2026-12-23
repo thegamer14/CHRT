@@ -23,6 +23,7 @@ import { Button, Field, Modal, Toggle } from "../ui";
 
 export interface AutoChartPayload {
   notes: Note[];
+  harmonyNotes?: Note[];
   events: ChartEvent[];
   difficulties: Record<Difficulty, Note[]>;
   bpms: BpmPoint[];
@@ -173,6 +174,7 @@ export function AutoChartDialog({
     if (!result || !difficulties) return;
     onApply({
       notes: result.notes,
+      harmonyNotes: result.harmonyNotes,
       events: result.events,
       difficulties,
       bpms: result.bpms,
@@ -197,8 +199,8 @@ export function AutoChartDialog({
           <span className="footer-note">
             {result
               ? result.stats.instrument === "vocals"
-                ? `${result.stats.chartedNotes} vocal notes · ${result.stats.lyricEvents} lyric words ready`
-                : `${result.stats.chartedNotes} Expert notes ready`
+                ? `${result.stats.chartedNotes} vocal notes · ${result.stats.lyricEvents} lyric words ready${result.stats.movedToHarmony > 0 ? ` · ${result.stats.movedToHarmony} moved to Harmony 2` : ""}`
+                : `${result.stats.chartedNotes} Expert notes ready${result.stats.lyricEvents > 0 ? ` · ${result.stats.lyricEvents} lyric words from the file` : ""}`
               : "Generate a preview first"}
           </span>
           <div className="footer-actions">
@@ -281,10 +283,10 @@ export function AutoChartDialog({
             </Field>
             <p className="panel-note">
               {instrument === "vocals"
-                ? "Vocals keep the track's pitch notes and lyrics: notes become singable pitches, lyric words and phrase markers carry over. Only Expert is written. Lead and backing parts split into PART VOCALS, HARM1 and HARM2 automatically when you open a score or auto-chart several vocal tracks from a MIDI."
+                ? "Vocals keep the track's pitch notes and lyrics: notes become singable pitches, lyric words and phrase markers carry over. Only Expert is written. Overlapping notes move to Harmony 2 so PART VOCALS stays one line, and lyrics from another track in the file are added when this track has none. Lead and backing parts split into PART VOCALS, HARM1 and HARM2 automatically when you open a score or auto-chart several vocal tracks from a MIDI."
                 : instrument === "proKeys"
-                  ? "Expert keeps the full 25-key range, Hard is thinned and chord-capped, and Medium/Easy fold into the 17-key window. Pro Keys is written to notes.mid as PART REAL_KEYS_X/H/M/E, not notes.chart."
-                  : "All four difficulties are written: Expert exactly as charted, then Hard, Medium and Easy reduced with the documented rules (thinning, chord limits, lane caps)."}
+                  ? "Expert keeps the full 25-key range, Hard is thinned and chord-capped, and Medium/Easy fold into the 17-key window. Pro Keys is written to notes.mid as PART REAL_KEYS_X/H/M/E, not notes.chart. Lyrics found in the file are added to the Lyrics track when available."
+                  : "All four difficulties are written: Expert exactly as charted, then Hard, Medium and Easy reduced with the documented rules (thinning, chord limits, lane caps). Lyrics found in the file are added to the Lyrics track when available."}
             </p>
           </div>
 
@@ -415,6 +417,15 @@ export function AutoChartDialog({
                     {difficulties.Easy.length} notes
                     {result.stats.mapping === "tab" ? " · lanes from tab fingerings" : ""}
                     {result.stats.openNotes > 0 ? ` · ${result.stats.openNotes} open` : ""}
+                    {result.stats.lyricEvents > 0
+                      ? ` · ${result.stats.lyricEvents} lyric words from the file`
+                      : ""}
+                  </p>
+                )}
+                {result.stats.instrument === "vocals" && result.stats.movedToHarmony > 0 && (
+                  <p className="panel-note">
+                    {result.stats.movedToHarmony} overlapping notes move to Harmony 2 so Vocals stays
+                    one line.
                   </p>
                 )}
                 <p className="panel-note">

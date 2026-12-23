@@ -514,6 +514,248 @@ check(
   mixedSet,
 );
 
+const guitarWithLyrics = autoChartMidi(vocalTrackMidi, {
+  ...tabOptions,
+  trackIndex: 0,
+  instrument: "guitar",
+});
+check(
+  "auto-chart adds the selected track's lyrics to other instruments",
+  guitarWithLyrics.events.filter((event) => event.text.startsWith("lyric ")).length === 3 &&
+    guitarWithLyrics.stats.lyricEvents === 3 &&
+    guitarWithLyrics.notes.length > 0,
+  guitarWithLyrics.events,
+);
+const lyricBackedMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Lead Guitar",
+      programs: new Set(),
+      texts: [],
+      notes: tabMidi.tracks[0].notes,
+    },
+    {
+      index: 1,
+      name: "PART VOCALS",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "Sing", kind: "lyric" },
+        { tick: 480, text: "along", kind: "lyric" },
+      ],
+      notes: [],
+    },
+  ],
+};
+const lyricBackedSet = autoChartTrackSet(
+  lyricBackedMidi,
+  [{ trackIndex: 0, instrument: "guitar" }],
+  { resolution: 192 },
+);
+check(
+  "auto-chart finds lyrics on another track in the file",
+  lyricBackedSet.lyrics?.filter((event) => event.text.startsWith("lyric ")).length === 2 &&
+    lyricBackedSet.tracks[0]?.instrument === "guitar" &&
+    lyricBackedSet.tracks[0].events.length === 0,
+  lyricBackedSet.lyrics,
+);
+const textLyricMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Lead Guitar",
+      programs: new Set(),
+      texts: [],
+      notes: tabMidi.tracks[0].notes,
+    },
+    {
+      index: 1,
+      name: "PART VOCALS",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "[play]", kind: "text" },
+        { tick: 0, text: "Hey", kind: "text" },
+        { tick: 480, text: "there", kind: "text" },
+      ],
+      notes: [],
+    },
+  ],
+};
+const textLyricGuitar = autoChartMidi(textLyricMidi, {
+  ...tabOptions,
+  trackIndex: 0,
+  instrument: "guitar",
+});
+check(
+  "auto-chart reads text-event lyrics on vocal tracks",
+  textLyricGuitar.events.filter((event) => event.text.startsWith("lyric ")).length === 2,
+  textLyricGuitar.events,
+);
+
+const hasOverlappingNotes = (notes: Note[]): boolean => {
+  const ordered = [...notes].sort((a, b) => a.tick - b.tick || a.type - b.type);
+  return ordered.some((note, index) => {
+    if (index === 0) return false;
+    const previous = ordered[index - 1];
+    return note.tick === previous.tick || note.tick < previous.tick + Math.max(0, previous.length);
+  });
+};
+const overlapVocalMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "Lead Vocals",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "held", kind: "lyric" },
+        { tick: 480, text: "chord", kind: "lyric" },
+      ],
+      notes: [
+        { startTick: 0, endTick: 480, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 240, endTick: 480, pitch: 64, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 720, pitch: 62, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 720, pitch: 67, velocity: 100, channel: 0 },
+      ],
+    },
+  ],
+};
+const overlapVocal = autoChartMidi(overlapVocalMidi, {
+  ...tabOptions,
+  trackIndex: 0,
+  instrument: "vocals",
+});
+check(
+  "auto-chart vocals move overlapping notes to Harmony 2",
+  overlapVocal.notes.length === 2 &&
+    overlapVocal.notes.every((note) => note.tick === 0 || note.tick === 192) &&
+    overlapVocal.notes[1].type === 67 - 36 &&
+    overlapVocal.harmonyNotes?.length === 2 &&
+    overlapVocal.harmonyNotes.some((note) => note.type === 64 - 36 && note.tick === 96) &&
+    overlapVocal.harmonyNotes.some((note) => note.type === 62 - 36 && note.tick === 192) &&
+    overlapVocal.stats.movedToHarmony === 2 &&
+    !hasOverlappingNotes(overlapVocal.notes),
+  { notes: overlapVocal.notes, harmony: overlapVocal.harmonyNotes },
+);
+const overlapSet = autoChartTrackSet(
+  overlapVocalMidi,
+  [{ trackIndex: 0, instrument: "vocals" }],
+  { resolution: 192 },
+);
+const overlapLead = overlapSet.tracks.find((entry) => entry.instrument === "vocals");
+const overlapHarm1 = overlapSet.tracks.find((entry) => entry.instrument === "harm1");
+const overlapHarm2 = overlapSet.tracks.find((entry) => entry.instrument === "harm2");
+check(
+  "overlapping lead vocals become HARM1 and HARM2",
+  Boolean(
+    overlapLead &&
+      overlapHarm1 &&
+      overlapHarm2 &&
+      overlapSet.tracks.map((entry) => entry.instrument).join(",") === "vocals,harm1,harm2" &&
+      overlapLead.notes.length === 2 &&
+      overlapHarm1.notes.length === 2 &&
+      overlapHarm2.notes.length === 2 &&
+      !hasOverlappingNotes(overlapLead.notes) &&
+      !hasOverlappingNotes(overlapHarm2.notes),
+  ),
+  overlapSet.tracks.map((entry) => ({ instrument: entry.instrument, notes: entry.notes })),
+);
+
+const slideVocalMidi: MidiFile = {
+  ppq: 480,
+  tempos: [{ tick: 0, usPerQuarter: 500000 }],
+  timeSigs: [{ tick: 0, numerator: 4, denominator: 4 }],
+  tracks: [
+    {
+      index: 0,
+      name: "PART VOCALS",
+      programs: new Set(),
+      texts: [
+        { tick: 0, text: "hope", kind: "lyric" },
+        { tick: 240, text: "+", kind: "lyric" },
+        { tick: 480, text: "less#", kind: "lyric" },
+      ],
+      notes: [
+        { startTick: 0, endTick: 240, pitch: 60, velocity: 100, channel: 0 },
+        { startTick: 240, endTick: 480, pitch: 67, velocity: 100, channel: 0 },
+        { startTick: 480, endTick: 720, pitch: 65, velocity: 100, channel: 0 },
+      ],
+    },
+  ],
+};
+const slideChart = autoChartMidi(slideVocalMidi, {
+  ...tabOptions,
+  trackIndex: 0,
+  instrument: "vocals",
+});
+check(
+  "vocal slide notes are marked and not shown as lyric words",
+  slideChart.notes.length === 3 &&
+    slideChart.notes[0].slide !== true &&
+    slideChart.notes[1].slide === true &&
+    slideChart.notes[2].slide !== true &&
+    slideChart.events.filter((event) => event.text.startsWith("lyric ")).length === 2 &&
+    !slideChart.events.some((event) => event.text.trim() === "lyric +") &&
+    slideChart.events.some((event) => event.text === "lyric less#"),
+  { notes: slideChart.notes, events: slideChart.events },
+);
+const slideDisplayWords = [
+  { id: "a", tick: 0, text: "hope" },
+  { id: "b", tick: 96, text: "+" },
+  { id: "c", tick: 192, text: "less#" },
+];
+const slideDisplay = displayLyricLine({
+  startTick: 0,
+  endTick: 288,
+  startId: null,
+  endId: null,
+  words: slideDisplayWords,
+});
+check("displayed lyrics drop Rock Band markup", slideDisplay === "hope less", slideDisplay);
+const slideOutChart = createEmptyChart();
+slideOutChart.resolution = 192;
+ensureTrack(slideOutChart, "vocals", "Expert").notes = slideChart.notes.map((note) => ({
+  ...note,
+  id: uid(),
+}));
+slideOutChart.events = slideChart.events.map((event) => ({ ...event, id: uid("e") }));
+const slideMidiOut = parseMidi(writeMidi(slideOutChart));
+const slideVocOut = slideMidiOut.tracks.find((track) => track.name === "PART VOCALS")!;
+const slideLyricsOut = slideVocOut.texts.filter((event) => event.kind === "lyric");
+check(
+  "MIDI export writes the + lyric for slide notes",
+  slideLyricsOut.filter((event) => event.text === "+").length === 1 &&
+    slideLyricsOut.find((event) => event.text === "+")?.tick === 96 &&
+    slideLyricsOut.some((event) => event.text === "hope" && event.tick === 0) &&
+    slideVocOut.notes.some((note) => note.pitch === 67 && note.startTick === 96),
+  { lyrics: slideLyricsOut, notes: slideVocOut.notes },
+);
+const slideChartText = writeChart(slideOutChart);
+check("chart export writes the + lyric for slide notes", slideChartText.includes("lyric +"), slideChartText);
+const slideScan = scanMidiForChart(slideMidiOut);
+const slideImport = buildChartFromMidi(slideMidiOut, {
+  trackIndexes: slideScan.tracks
+    .filter((entry) => entry.importable && entry.total > 0)
+    .map((entry) => entry.trackIndex),
+});
+const slideImportedVocals = slideImport.chart.tracks.find(
+  (track) => track.instrument === "vocals" && track.difficulty === "Expert",
+);
+check(
+  "chart import keeps slide flags",
+  slideImportedVocals?.notes.filter((note) => note.slide).length === 1 &&
+    slideImport.lyrics === 2,
+  { notes: slideImportedVocals?.notes, lyrics: slideImport.lyrics },
+);
+
 console.log("\n[guide track]");
 const guideChart = createEmptyChart();
 ensureTrack(guideChart, "guitar", "Expert").notes.push({ id: uid(), tick: 0, type: 0, length: 192 });
@@ -558,6 +800,29 @@ check(
     !richGuide.some((event) => event.voice === "piano" && event.lane === 0),
   richGuide,
 );
+const bandGuideChart = createEmptyChart();
+ensureTrack(bandGuideChart, "bass", "Expert").notes.push({ id: uid(), tick: 0, type: 2, length: 96 });
+ensureTrack(bandGuideChart, "keys", "Expert").notes.push({ id: uid(), tick: 0, type: 1, length: 96 });
+ensureTrack(bandGuideChart, "rhythm", "Expert").notes.push({ id: uid(), tick: 0, type: 0, length: 0 });
+ensureTrack(bandGuideChart, "ghlBass", "Expert").notes.push({ id: uid(), tick: 96, type: 0, length: 0 });
+ensureTrack(bandGuideChart, "drums", "Expert").notes.push({ id: uid(), tick: 0, type: 1, length: 0 });
+ensureTrack(bandGuideChart, "drums", "Expert").notes.push({ id: uid(), tick: 48, type: 3, length: 0, cymbal: false });
+ensureTrack(bandGuideChart, "drums", "Expert").notes.push({ id: uid(), tick: 96, type: 4, length: 0 });
+const bandGuide = buildChartSynthEvents(bandGuideChart, Timing.fromChart(bandGuideChart));
+check(
+  "guide uses separate voices for guitar, bass, keys and drums",
+  bandGuide.filter((event) => event.voice === "guitar").length === 1 &&
+    bandGuide.filter((event) => event.voice === "bass").length === 2 &&
+    bandGuide.filter((event) => event.voice === "keys").length === 1 &&
+    bandGuide.filter((event) => event.voice === "drums").length === 3,
+  bandGuide,
+);
+check(
+  "guide keeps drum cymbal flags",
+  bandGuide.some((event) => event.voice === "drums" && event.lane === 3 && event.cymbal === false) &&
+    bandGuide.some((event) => event.voice === "drums" && event.lane === 4 && event.cymbal === undefined),
+  bandGuide.filter((event) => event.voice === "drums"),
+);
 
 console.log("\n[project sanitising]");
 const broken = sanitizeChart({ meta: { name: "X" }, tracks: [{ instrument: "guitar", difficulty: "Expert", notes: [{ tick: 10, type: 1 }] }] });
@@ -566,6 +831,22 @@ check("sanitise normalises bpm", broken.bpms.length === 1 && broken.bpms[0].tick
 check("sanitise keeps note", broken.tracks[0].notes.length === 1);
 const empty = createEmptyChart();
 check("empty chart has all tracks", empty.tracks.length === 40, empty.tracks.length);
+const sanitizedSlide = sanitizeChart({
+  meta: { name: "Slide" },
+  tracks: [
+    {
+      instrument: "vocals",
+      difficulty: "Expert",
+      notes: [{ tick: 0, type: 24, length: 96, slide: true }],
+      events: [],
+    },
+  ],
+});
+check(
+  "sanitise keeps slide notes",
+  sanitizedSlide.tracks.find((track) => track.instrument === "vocals")?.notes[0]?.slide === true,
+  sanitizedSlide.tracks.find((track) => track.instrument === "vocals")?.notes,
+);
 const target = ensureTrack(empty, "drums", "Hard");
 target.notes.push({ id: uid(), tick: 0, type: 1, length: 0 });
 check("ensureTrack reuses existing track", empty.tracks.length === 40);

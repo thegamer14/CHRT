@@ -1,4 +1,11 @@
-import { midiTempoToBpm, tickToSeconds, type MidiFile, type MidiNote, type MidiTrack } from "./midi";
+import {
+  midiTempoToBpm,
+  tickToSeconds,
+  type MidiFile,
+  type MidiNote,
+  type MidiTextEvent,
+  type MidiTrack,
+} from "./midi";
 import {
   isLyricEvent,
   lyricBody,
@@ -15,6 +22,7 @@ import {
   VOCAL_MAX_PITCH,
   VOCAL_MIN_PITCH,
   isHarmonyInstrument,
+  isVocalPartInstrument,
   uid,
 } from "./types";
 
@@ -46,6 +54,7 @@ export interface AutoChartOptions {
 
 export interface AutoChartResult {
   notes: Note[];
+  harmonyNotes?: Note[];
   events: ChartEvent[];
   bpms: BpmPoint[];
   timeSigs: TimeSigPoint[];
@@ -59,6 +68,7 @@ export interface AutoChartResult {
     openNotes: number;
     instrument: InstrumentId;
     lyricEvents: number;
+    movedToHarmony: number;
   };
 }
 
@@ -68,7 +78,7 @@ export function listMidiTracks(file: MidiFile): MidiTrackInfo[] {
     name: track.name || `Track ${track.index + 1}`,
     noteCount: track.notes.length,
     isDrumChannel: track.notes.length > 0 && track.notes.every((n) => n.channel === 9),
-    lyricCount: track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length,
+    lyricCount: midiTrackLyrics(track).length,
     vocalNoteCount: track.notes.filter(
       (note) =>
         note.channel !== 9 && note.pitch >= VOCAL_MIN_PITCH && note.pitch <= VOCAL_MAX_PITCH,
@@ -95,6 +105,7 @@ export interface AutoChartTrackSetResult {
   bpms: BpmPoint[];
   timeSigs: TimeSigPoint[];
   skipped: { instrument: InstrumentId; reason: string }[];
+  lyrics?: ChartEvent[];
 }
 
 export function autoChartTrackSet(
@@ -152,7 +163,7 @@ export function autoChartTrackSet(
       tracks.push({
         instrument: request.instrument,
         notes: result.notes,
-        events: result.events,
+        events: [],
         trackName: result.stats.trackName,
       });
     } catch (cause) {
@@ -225,7 +236,13 @@ export function autoChartTrackSet(
     }
   }
 
-  return { tracks, bpms, timeSigs, skipped };
+  const hasLyricWords = tracks.some(
+    (track) =>
+      isVocalPartInstrument(track.instrument) &&
+      track.events.some((event) => isLyricEvent(event.text)),
+  );
+  const lyrics = hasLyricWords ? [] : fileLyrics(file, options.resolution).events;
+  return { tracks, bpms, timeSigs, skipped, lyrics };
 }
 
 interface Voice {
@@ -304,6 +321,96 @@ function foldProKeysPitch(pitch: number): number {
   while (value > PRO_KEYS_MAX_PITCH) value -= 12;
   while (value < PRO_KEYS_MIN_PITCH) value += 12;
   return Math.min(PRO_KEYS_MAX_PITCH, Math.max(PRO_KEYS_MIN_PITCH, value));
+}
+
+function isVocalTrackName(name: string): boolean {
+  return /\b(vocals?|voice|choir|harm(?:ony|onies)?\s*[1-3]?|bgv|lyrics?)\b/i.test(name.trim());
+}
+
+export function midiTrackLyrics(track: MidiTrack): MidiTextEvent[] {
+  const lyrics = track.texts.filter((event) => event.kind === "lyric" && event.text.trim());
+  if (lyrics.length) return lyrics;
+  if (!isVocalTrackName(track.name)) return [];
+  return track.texts.filter((event) => {
+    if (event.kind !== "text") return false;
+    const text = event.text.trim();
+    return (
+      Boolean(text) &&
+      !text.startsWith("[") &&
+      !/^(section\s|enhanced_opens$|enable_chart_dynamics$)/i.test(text)
+    );
+  });
+}
+
+function lyricsEventsFromTexts(
+  track: MidiTrack,
+  ppq: number,
+  resolution: number,
+): { events: ChartEvent[]; words: number } {
+  const texts = midiTrackLyrics(track);
+  if (!texts.length) return { events: [], words: 0 };
+  const source: MidiTrack = { index: -1, name: track.name, notes: [], programs: new Set(), texts };
+  const part = vocalPartFromTrack(source, ppq, resolution);
+  return { events: part.events, words: part.lyricEvents };
+}
+
+export function fileLyrics(
+  file: MidiFile,
+  resolution: number,
+): { events: ChartEvent[]; words: number } {
+  const rank = (name: string): number =>
+    /^part vocals$/i.test(name.trim()) ? 0 : isVocalTrackName(name) ? 1 : 2;
+  const candidates = file.tracks
+    .map((track) => ({ track, lyrics: midiTrackLyrics(track) }))
+    .filter((entry) => entry.lyrics.length > 0)
+    .sort(
+      (a, b) =>
+        rank(a.track.name) - rank(b.track.name) ||
+        b.lyrics.length - a.lyrics.length ||
+        a.track.index - b.track.index,
+    );
+  const best = candidates[0];
+  if (!best) return { events: [], words: 0 };
+  const source: MidiTrack = {
+    index: best.track.index,
+    name: best.track.name,
+    notes: [],
+    programs: new Set(),
+    texts: best.lyrics,
+  };
+  return lyricsEventsFromTexts(source, file.ppq, resolution);
+}
+
+export function splitOverlappingVocalNotes(notes: Note[]): { notes: Note[]; moved: Note[] } {
+  const ordered = [...notes].sort(
+    (a, b) => a.tick - b.tick || b.type - a.type || b.length - a.length,
+  );
+  const kept: Note[] = [];
+  const moved: Note[] = [];
+  let heldEnd = -1;
+  let lastStart = -1;
+  for (const note of ordered) {
+    const end = note.tick + Math.max(0, note.length);
+    if (kept.length > 0 && (note.tick < heldEnd || note.tick === lastStart)) {
+      moved.push(note);
+      continue;
+    }
+    kept.push(note);
+    heldEnd = Math.max(heldEnd, end);
+    lastStart = note.tick;
+  }
+  const byTick = (a: Note, b: Note) => a.tick - b.tick || a.type - b.type;
+  return { notes: kept.sort(byTick), moved: moved.sort(byTick) };
+}
+
+function mergeVocalNotes(primary: Note[], extra: Note[]): Note[] {
+  const byKey = new Map<string, Note>();
+  for (const note of [...primary, ...extra]) {
+    const key = `${note.tick}:${note.type}`;
+    const existing = byKey.get(key);
+    if (!existing || note.length > existing.length) byKey.set(key, note);
+  }
+  return [...byKey.values()].sort((a, b) => a.tick - b.tick || a.type - b.type);
 }
 
 export function mergePhraseSpans(spans: PhraseSpan[]): PhraseSpan[] {
@@ -432,13 +539,21 @@ export function vocalPartFromTrack(track: MidiTrack, ppq: number, resolution: nu
     nextByType.set(note.type, note.tick);
   }
 
+  const slideTicks = new Set<number>();
   const wordByTick = new Map<number, VocalWord>();
-  for (const event of track.texts) {
-    if (event.kind !== "lyric") continue;
-    const text = event.text.trim();
+  for (const event of midiTrackLyrics(track)) {
+    let text = event.text.trim();
     if (!text) continue;
     const tick = Math.max(0, Math.round(event.tick * scale));
+    if (text.endsWith("+")) {
+      slideTicks.add(tick);
+      text = text.slice(0, -1).trim();
+    }
+    if (!text) continue;
     if (!wordByTick.has(tick)) wordByTick.set(tick, { tick, text });
+  }
+  for (const note of notes) {
+    if (slideTicks.has(note.tick)) note.slide = true;
   }
   const words = [...wordByTick.values()].sort((a, b) => a.tick - b.tick);
 
@@ -592,46 +707,71 @@ function isDuplicateVocalPart(a: CollectedVocalPart, b: CollectedVocalPart): boo
 function assembleVocalEntries(parts: CollectedVocalPart[]): AutoChartTrackSetResult["tracks"] {
   if (!parts.length) return [];
   const cloneNotes = (notes: Note[]): Note[] => notes.map((note) => ({ ...note, id: uid() }));
+  const cloneEvents = (events: ChartEvent[]): ChartEvent[] =>
+    events.map((event) => ({ ...event, id: uid("e") }));
   const lead = parts[0];
+  const leadSplit = splitOverlappingVocalNotes(lead.notes);
+  const leadNotes = leadSplit.notes;
+  const movedFromLead = leadSplit.moved;
+  const extra = parts.slice(1, 3);
   const entries: AutoChartTrackSetResult["tracks"] = [
     {
       instrument: "vocals",
-      notes: cloneNotes(lead.notes),
+      notes: cloneNotes(leadNotes),
       events: lead.events,
       trackName: lead.name,
     },
   ];
-  if (parts.length < 2) return entries;
-  const harmony = parts.slice(1, 3);
+  if (!extra.length && !movedFromLead.length) return entries;
+
   const leadWords = lyricWordsFromEvents(lead.events);
   const harmSpans = mergePhraseSpans(
-    [lead.events, ...harmony.map((part) => part.events)].flatMap((events) => phraseSpansFromEvents(events)),
-  );
-  entries.push({
-    instrument: "harm1",
-    notes: cloneNotes(lead.notes),
-    events: eventsFromSpansAndWords(harmSpans, leadWords),
-    trackName: lead.name,
-  });
-  const firstHarmony = harmony[0];
-  const secondHarmony = harmony[1];
-  const harm2Spans = mergePhraseSpans(
-    [firstHarmony.events, ...(secondHarmony ? [secondHarmony.events] : [])].flatMap((events) =>
+    [lead.events, ...extra.map((part) => part.events)].flatMap((events) =>
       phraseSpansFromEvents(events),
     ),
   );
   entries.push({
-    instrument: "harm2",
-    notes: cloneNotes(firstHarmony.notes),
-    events: eventsFromSpansAndWords(harm2Spans, lyricWordsFromEvents(firstHarmony.events)),
-    trackName: firstHarmony.name,
+    instrument: "harm1",
+    notes: cloneNotes(leadNotes),
+    events: eventsFromSpansAndWords(harmSpans, leadWords),
+    trackName: lead.name,
   });
-  if (secondHarmony) {
+
+  const firstHarmony = extra[0];
+  const secondHarmony = extra[1];
+  const harm2Split = splitOverlappingVocalNotes(
+    mergeVocalNotes(firstHarmony?.notes ?? [], movedFromLead),
+  );
+  const harm2Events = firstHarmony
+    ? eventsFromSpansAndWords(
+        mergePhraseSpans(
+          [firstHarmony.events, ...(secondHarmony ? [secondHarmony.events] : [])].flatMap((events) =>
+            phraseSpansFromEvents(events),
+          ),
+        ),
+        lyricWordsFromEvents(firstHarmony.events),
+      )
+    : cloneEvents(lead.events);
+  if (harm2Split.notes.length || harm2Events.length) {
+    entries.push({
+      instrument: "harm2",
+      notes: cloneNotes(harm2Split.notes),
+      events: harm2Events,
+      trackName: firstHarmony?.name ?? lead.name,
+    });
+  }
+
+  const harm3Split = splitOverlappingVocalNotes(
+    mergeVocalNotes(secondHarmony?.notes ?? [], harm2Split.moved),
+  );
+  if (secondHarmony || harm3Split.notes.length) {
     entries.push({
       instrument: "harm3",
-      notes: cloneNotes(secondHarmony.notes),
-      events: lyricOnlyEvents(lyricWordsFromEvents(secondHarmony.events)),
-      trackName: secondHarmony.name,
+      notes: cloneNotes(harm3Split.notes),
+      events: secondHarmony
+        ? lyricOnlyEvents(lyricWordsFromEvents(secondHarmony.events))
+        : cloneEvents(lead.events),
+      trackName: secondHarmony?.name ?? lead.name,
     });
   }
   return entries;
@@ -702,8 +842,7 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
   const isGhl = instrument.startsWith("ghl");
   const { bpms, timeSigs } = readTempoMaps(file, resolution, options.useMidiTempo ?? true);
 
-  const lyricCount = (track: MidiTrack): number =>
-    track.texts.filter((event) => event.kind === "lyric" && event.text.trim()).length;
+  const lyricCount = (track: MidiTrack): number => midiTrackLyrics(track).length;
 
   const candidates = file.tracks.filter((track) =>
     isVocals ? track.notes.length > 0 || lyricCount(track) > 0 : track.notes.length > 0,
@@ -742,27 +881,38 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
 
   if (isVocals) {
     const part = vocalPartFromTrack(chosen, file.ppq, resolution);
-    if (!part.notes.length && !part.events.length) {
+    const fallback = part.lyricEvents === 0 ? fileLyrics(file, resolution) : { events: [], words: 0 };
+    const events = fallback.words > 0 ? fallback.events : part.events;
+    const lyricEvents = part.lyricEvents > 0 ? part.lyricEvents : fallback.words;
+    if (!part.notes.length && !events.length) {
       throw new Error(`"${trackName}" has no vocal notes or lyrics to convert to vocals.`);
     }
+    const split = splitOverlappingVocalNotes(part.notes);
     return {
-      notes: part.notes,
-      events: part.events,
+      notes: split.notes,
+      harmonyNotes: split.moved.length ? split.moved : undefined,
+      events,
       bpms,
       timeSigs,
       stats: {
         inputNotes: chosen.notes.length,
-        chartedNotes: part.notes.length,
+        chartedNotes: split.notes.length,
         chords: 0,
         skippedFast: 0,
         trackName,
         mapping: "pitch",
         openNotes: 0,
         instrument,
-        lyricEvents: part.lyricEvents,
+        lyricEvents,
+        movedToHarmony: split.moved.length,
       },
     };
   }
+
+  const ownLyrics = midiTrackLyrics(chosen);
+  const guideLyrics = ownLyrics.length
+    ? lyricsEventsFromTexts(chosen, file.ppq, resolution)
+    : fileLyrics(file, resolution);
 
   const rawNotes = isProKeys
     ? chosen.notes.filter((note) => note.pitch >= 10 && note.pitch <= 108)
@@ -876,7 +1026,7 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
     });
     return {
       notes: finalNotes,
-      events: [],
+      events: guideLyrics.events,
       bpms,
       timeSigs,
       stats: {
@@ -888,7 +1038,8 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
         mapping: "pitch",
         openNotes: 0,
         instrument,
-        lyricEvents: 0,
+        lyricEvents: guideLyrics.words,
+        movedToHarmony: 0,
       },
     };
   }
@@ -1080,7 +1231,7 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
 
   return {
     notes: finalNotes,
-    events: [],
+    events: guideLyrics.events,
     bpms,
     timeSigs,
     stats: {
@@ -1092,7 +1243,8 @@ export function autoChartMidi(file: MidiFile, options: AutoChartOptions): AutoCh
       mapping,
       openNotes,
       instrument,
-      lyricEvents: 0,
+      lyricEvents: guideLyrics.words,
+      movedToHarmony: 0,
     },
   };
 }

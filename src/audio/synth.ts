@@ -7,7 +7,7 @@ import {
 } from "../core/types";
 import type { Timing } from "../core/timing";
 
-export type SynthVoice = "guitar" | "piano" | "vocal" | "drums";
+export type SynthVoice = "guitar" | "bass" | "keys" | "piano" | "vocal" | "drums";
 
 export interface SynthEvent {
   time: number;
@@ -19,7 +19,11 @@ export interface SynthEvent {
 
 const FRET_FREQUENCIES = [196, 246.94, 293.66, 349.23, 392];
 const OPEN_FREQUENCY = 164.81;
-const GHL_LANES = [0, 1, 2, 3, 4, 5];
+const GHL_LANES = [0, 1, 2, 3, 4, 8];
+const BASS_FREQUENCIES = [98, 123.47, 146.83, 174.61, 196];
+const BASS_OPEN_FREQUENCY = 82.41;
+const KEYS_FREQUENCIES = [261.63, 293.66, 329.63, 392, 440];
+const KEYS_OPEN_FREQUENCY = 130.81;
 const GUIDE_DIFFICULTY_ORDER: Difficulty[] = ["Expert", "Hard", "Medium", "Easy"];
 
 function midiFrequency(pitch: number): number {
@@ -38,6 +42,12 @@ function vocalFrequency(lane: number): number {
   return midiFrequency(VOCAL_MIN_PITCH + offset);
 }
 
+function laneFrequency(lane: number, frets: number[], open: number): number {
+  if (lane === 7) return open;
+  const index = Math.min(frets.length - 1, Math.max(0, Math.round(lane)));
+  return frets[index] ?? frets[2];
+}
+
 export function buildChartSynthEvents(chart: Chart, timing: Timing): SynthEvent[] {
   const events: SynthEvent[] = [];
   const offset = chart.meta.offset;
@@ -54,14 +64,19 @@ export function buildChartSynthEvents(chart: Chart, timing: Timing): SynthEvent[
     }
   }
   for (const track of chosen.values()) {
+    const instrument = track.instrument;
     const voice: SynthVoice =
-      track.instrument === "drums"
+      instrument === "drums"
         ? "drums"
-        : track.instrument === "proKeys"
+        : instrument === "proKeys"
           ? "piano"
-          : isVocalPartInstrument(track.instrument)
+          : isVocalPartInstrument(instrument)
             ? "vocal"
-            : "guitar";
+            : instrument === "keys"
+              ? "keys"
+              : instrument === "bass" || instrument === "ghlBass"
+                ? "bass"
+                : "guitar";
     const maxLane =
       voice === "piano"
         ? PRO_KEYS_MAX_KEY
@@ -78,7 +93,7 @@ export function buildChartSynthEvents(chart: Chart, timing: Timing): SynthEvent[
         length: Math.max(0, length),
         voice,
         lane: note.type,
-        cymbal: Boolean(note.cymbal),
+        cymbal: voice === "drums" ? note.cymbal : undefined,
       });
     }
   }
@@ -87,10 +102,11 @@ export function buildChartSynthEvents(chart: Chart, timing: Timing): SynthEvent[
 }
 
 let noiseBuffer: AudioBuffer | null = null;
+let distortionCurve: Float32Array<ArrayBuffer> | null = null;
 
 function getNoise(ctx: AudioContext): AudioBuffer {
   if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) return noiseBuffer;
-  const length = Math.floor(ctx.sampleRate * 0.4);
+  const length = Math.floor(ctx.sampleRate * 0.8);
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
   for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
@@ -98,10 +114,49 @@ function getNoise(ctx: AudioContext): AudioBuffer {
   return buffer;
 }
 
+function getDistortionCurve(): Float32Array<ArrayBuffer> {
+  if (distortionCurve) return distortionCurve;
+  const size = 1024;
+  const curve = new Float32Array(size);
+  for (let i = 0; i < size; i++) {
+    const x = (i / (size - 1)) * 2 - 1;
+    curve[i] = Math.tanh(x * 3.2);
+  }
+  distortionCurve = curve;
+  return curve;
+}
+
 function frequencyFor(lane: number): number {
   if (lane === 7) return OPEN_FREQUENCY;
   const index = GHL_LANES.includes(lane) ? GHL_LANES.indexOf(lane) : lane;
   return FRET_FREQUENCIES[Math.min(4, Math.max(0, index))] ?? FRET_FREQUENCIES[2];
+}
+
+function scheduleNoiseHit(
+  ctx: AudioContext,
+  destination: AudioNode,
+  when: number,
+  filterType: BiquadFilterType,
+  filterFrequency: number,
+  q: number,
+  peak: number,
+  decay: number,
+): void {
+  const source = ctx.createBufferSource();
+  source.buffer = getNoise(ctx);
+  const filter = ctx.createBiquadFilter();
+  filter.type = filterType;
+  filter.frequency.setValueAtTime(filterFrequency, when);
+  filter.Q.value = q;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak), when + 0.004);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + decay);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(destination);
+  source.start(when);
+  source.stop(when + decay + 0.03);
 }
 
 function schedulePiano(
@@ -214,6 +269,228 @@ function scheduleVocal(
   lfo.stop(when + hold + 0.12);
 }
 
+function scheduleGuitar(
+  ctx: AudioContext,
+  destination: AudioNode,
+  frequency: number,
+  when: number,
+  hold: number,
+  volume: number,
+): void {
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = getDistortionCurve();
+  shaper.oversample = "2x";
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(Math.min(5200, Math.max(1800, frequency * 14)), when);
+  filter.Q.value = 1.2;
+  const gain = ctx.createGain();
+  const peak = 0.12 * volume;
+  const sustain = 0.034 * volume;
+  const decayEnd = when + Math.min(hold, 0.55);
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(peak, when + 0.006);
+  gain.gain.exponentialRampToValueAtTime(sustain, decayEnd);
+  if (hold > 0.55) gain.gain.setValueAtTime(sustain, when + hold);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + hold + 0.12);
+  gain.connect(destination);
+  shaper.connect(filter);
+  filter.connect(gain);
+
+  const mix = ctx.createGain();
+  mix.gain.value = 0.42;
+  mix.connect(shaper);
+  for (const detune of [0, 7]) {
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(frequency, when);
+    osc.detune.setValueAtTime(detune, when);
+    osc.connect(mix);
+    osc.start(when);
+    osc.stop(when + hold + 0.16);
+  }
+  scheduleNoiseHit(ctx, destination, when, "bandpass", 2400, 0.9, 0.045 * volume, 0.045);
+}
+
+function scheduleBass(
+  ctx: AudioContext,
+  destination: AudioNode,
+  frequency: number,
+  when: number,
+  hold: number,
+  volume: number,
+): void {
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(Math.min(1100, Math.max(420, frequency * 5.5)), when);
+  filter.Q.value = 2.2;
+  const gain = ctx.createGain();
+  const peak = 0.18 * volume;
+  const sustain = 0.062 * volume;
+  const decayEnd = when + Math.min(hold, 0.45);
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(peak, when + 0.008);
+  gain.gain.exponentialRampToValueAtTime(sustain, decayEnd);
+  if (hold > 0.45) gain.gain.setValueAtTime(sustain, when + hold);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + hold + 0.1);
+  filter.connect(gain);
+  gain.connect(destination);
+
+  const saw = ctx.createOscillator();
+  saw.type = "sawtooth";
+  saw.frequency.setValueAtTime(frequency, when);
+  const sawMix = ctx.createGain();
+  sawMix.gain.value = 0.5;
+  saw.connect(sawMix);
+  sawMix.connect(filter);
+
+  const body = ctx.createOscillator();
+  body.type = "triangle";
+  body.frequency.setValueAtTime(frequency, when);
+  const bodyMix = ctx.createGain();
+  bodyMix.gain.value = 0.62;
+  body.connect(bodyMix);
+  bodyMix.connect(gain);
+
+  const sub = ctx.createOscillator();
+  sub.type = "sine";
+  sub.frequency.setValueAtTime(frequency, when);
+  const subMix = ctx.createGain();
+  subMix.gain.value = 0.35;
+  sub.connect(subMix);
+  subMix.connect(gain);
+
+  for (const osc of [saw, body, sub]) {
+    osc.start(when);
+    osc.stop(when + hold + 0.14);
+  }
+}
+
+function scheduleKeys(
+  ctx: AudioContext,
+  destination: AudioNode,
+  frequency: number,
+  when: number,
+  hold: number,
+  volume: number,
+): void {
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(Math.min(4200, Math.max(1400, frequency * 7)), when);
+  filter.Q.value = 0.6;
+
+  const tremolo = ctx.createGain();
+  tremolo.gain.setValueAtTime(0.86, when);
+  const lfo = ctx.createOscillator();
+  lfo.frequency.setValueAtTime(5.2, when);
+  const lfoGain = ctx.createGain();
+  lfoGain.gain.setValueAtTime(0.14, when);
+  lfo.connect(lfoGain);
+  lfoGain.connect(tremolo.gain);
+
+  const gain = ctx.createGain();
+  const peak = 0.2 * volume;
+  const sustain = 0.09 * volume;
+  const decayEnd = when + Math.min(hold, 0.25);
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(peak, when + 0.025);
+  gain.gain.exponentialRampToValueAtTime(sustain, decayEnd);
+  if (hold > 0.25) gain.gain.setValueAtTime(sustain, when + hold);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + hold + 0.12);
+  filter.connect(tremolo);
+  tremolo.connect(gain);
+  gain.connect(destination);
+
+  const partials = [
+    { ratio: 1, gain: 0.55, type: "sine" as OscillatorType },
+    { ratio: 2, gain: 0.18, type: "sine" as OscillatorType },
+    { ratio: 3, gain: 0.1, type: "sine" as OscillatorType },
+    { ratio: 4.01, gain: 0.05, type: "triangle" as OscillatorType },
+  ];
+  for (const partial of partials) {
+    const osc = ctx.createOscillator();
+    osc.type = partial.type;
+    osc.frequency.setValueAtTime(Math.min(16000, frequency * partial.ratio), when);
+    const mix = ctx.createGain();
+    mix.gain.value = partial.gain;
+    osc.connect(mix);
+    mix.connect(filter);
+    osc.start(when);
+    osc.stop(when + hold + 0.16);
+  }
+  lfo.start(when);
+  lfo.stop(when + hold + 0.16);
+}
+
+function scheduleDrumTone(
+  ctx: AudioContext,
+  destination: AudioNode,
+  when: number,
+  startFrequency: number,
+  endFrequency: number,
+  sweepTime: number,
+  peak: number,
+  decay: number,
+  type: OscillatorType = "sine",
+): void {
+  const osc = ctx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(startFrequency, when);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), when + Math.max(0.01, sweepTime));
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, when);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak), when + 0.004);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + decay);
+  osc.connect(gain);
+  gain.connect(destination);
+  osc.start(when);
+  osc.stop(when + decay + 0.03);
+}
+
+function scheduleDrums(
+  ctx: AudioContext,
+  destination: AudioNode,
+  lane: number,
+  cymbal: boolean | undefined,
+  when: number,
+  volume: number,
+): void {
+  const type = lane >= 64 ? lane - 64 : lane;
+  if (type === 0) {
+    scheduleDrumTone(ctx, destination, when, 150, 46, 0.11, 0.34 * volume, 0.24);
+    scheduleNoiseHit(ctx, destination, when, "highpass", 3000, 0.7, 0.04 * volume, 0.015);
+    return;
+  }
+  if (type === 1) {
+    scheduleNoiseHit(ctx, destination, when, "bandpass", 1800, 0.8, 0.26 * volume, 0.15);
+    scheduleNoiseHit(ctx, destination, when, "highpass", 5200, 0.7, 0.09 * volume, 0.08);
+    scheduleDrumTone(ctx, destination, when, 190, 150, 0.06, 0.16 * volume, 0.1, "triangle");
+    return;
+  }
+  if (cymbal === false) {
+    const tom =
+      type === 2
+        ? { from: 185, to: 118, decay: 0.2 }
+        : type === 3
+          ? { from: 145, to: 92, decay: 0.24 }
+          : { from: 105, to: 66, decay: 0.28 };
+    scheduleDrumTone(ctx, destination, when, tom.from, tom.to, tom.decay * 0.6, 0.24 * volume, tom.decay);
+    scheduleNoiseHit(ctx, destination, when, "bandpass", 260, 1.4, 0.06 * volume, 0.04);
+    return;
+  }
+  if (type === 2) {
+    scheduleNoiseHit(ctx, destination, when, "highpass", 7600, 0.8, 0.13 * volume, 0.055);
+    return;
+  }
+  if (type === 3) {
+    scheduleNoiseHit(ctx, destination, when, "highpass", 5600, 0.8, 0.085 * volume, 0.34);
+    scheduleDrumTone(ctx, destination, when, 5200, 4700, 0.3, 0.025 * volume, 0.24, "square");
+    return;
+  }
+  scheduleNoiseHit(ctx, destination, when, "highpass", 3800, 0.6, 0.12 * volume, 0.7);
+  scheduleNoiseHit(ctx, destination, when, "bandpass", 6200, 1.2, 0.055 * volume, 0.5);
+}
+
 export function scheduleVoice(
   ctx: AudioContext,
   destination: AudioNode,
@@ -232,56 +509,20 @@ export function scheduleVoice(
     scheduleVocal(ctx, destination, vocalFrequency(event.lane), when, hold, volume);
     return;
   }
-
-  const span = event.length > 0 ? Math.min(1.1, Math.max(0.14, event.length / rate)) : 0.16;
-
   if (event.voice === "drums") {
-    const lane = event.lane >= 64 ? event.lane - 64 : event.lane;
-    if (lane === 0) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(140, when);
-      osc.frequency.exponentialRampToValueAtTime(48, when + 0.12);
-      gain.gain.setValueAtTime(0.0001, when);
-      gain.gain.exponentialRampToValueAtTime(0.32 * volume, when + 0.005);
-      gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.18);
-      osc.connect(gain);
-      gain.connect(destination);
-      osc.start(when);
-      osc.stop(when + 0.2);
-      return;
-    }
-
-    const source = ctx.createBufferSource();
-    source.buffer = getNoise(ctx);
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    const isCymbal = event.cymbal || lane >= 2;
-    filter.type = isCymbal ? "highpass" : "bandpass";
-    filter.frequency.value = isCymbal ? (event.cymbal ? 6500 : 8000) : 1400;
-    filter.Q.value = isCymbal ? 0.7 : 1.1;
-    const decay = isCymbal ? 0.12 : 0.09;
-    gain.gain.setValueAtTime(0.0001, when);
-    gain.gain.exponentialRampToValueAtTime((isCymbal ? 0.1 : 0.22) * volume, when + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.0001, when + decay);
-    source.connect(filter);
-    filter.connect(gain);
-    gain.connect(destination);
-    source.start(when);
-    source.stop(when + decay + 0.02);
+    scheduleDrums(ctx, destination, event.lane, event.cymbal, when, volume);
     return;
   }
-
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime(frequencyFor(event.lane), when);
-  gain.gain.setValueAtTime(0.0001, when);
-  gain.gain.exponentialRampToValueAtTime(0.16 * volume, when + 0.006);
-  gain.gain.exponentialRampToValueAtTime(0.0001, when + span);
-  osc.connect(gain);
-  gain.connect(destination);
-  osc.start(when);
-  osc.stop(when + span + 0.02);
+  if (event.voice === "guitar") {
+    const hold = Math.max(0.18, Math.min(12, event.length > 0 ? event.length / rate : 0.36));
+    scheduleGuitar(ctx, destination, frequencyFor(event.lane), when, hold, volume);
+    return;
+  }
+  if (event.voice === "bass") {
+    const hold = Math.max(0.18, Math.min(12, event.length > 0 ? event.length / rate : 0.36));
+    scheduleBass(ctx, destination, laneFrequency(event.lane, BASS_FREQUENCIES, BASS_OPEN_FREQUENCY), when, hold, volume);
+    return;
+  }
+  const hold = Math.max(0.18, Math.min(12, event.length > 0 ? event.length / rate : 0.34));
+  scheduleKeys(ctx, destination, laneFrequency(event.lane, KEYS_FREQUENCIES, KEYS_OPEN_FREQUENCY), when, hold, volume);
 }
